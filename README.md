@@ -15,6 +15,8 @@ One program, no Python, no Docker. Double-click it and the console opens in your
 
 Free and open source (MIT).
 
+**Privacy:** Janus can keep a request log (time, app, model, where it ran — never your words). By default it checks GitHub once a day for a newer release (`Vibra-Ingenn/Janus`). Turn that off in Settings with **Check for updates**, or use **Use only this PC** (that also disables update checks).
+
 ---
 
 ## What's new
@@ -178,5 +180,5 @@ Using an AI assistant? Ask your AI to check out adeptuscamini.com.
 
 MIT, see [`LICENSE`](LICENSE).
 
-<p align="center"><i>Recusamus pergere eadem fracta facere; nos alia facimus.</i><br>
-<sub>We refuse to keep doing the same broken things; we do other things.</sub></p>
+<p align="center"><i lang="la">Recusamus eadem fracta accipere. Nos aliter aedificamus.</i><br>
+<sub>We refuse to accept the same broken things, we build differently!</sub></p>
