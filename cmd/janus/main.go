@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -426,6 +427,17 @@ func main() {
 		_ = os.Setenv("JANUS_GPU_LAYERS", strconv.Itoa(persisted.GpuLayers))
 	}
 
+	engine.SyncVRAMBudgetFromProbe()
+	if devs := engine.GPUDevices(); len(devs) > 0 {
+		parts := make([]string, 0, len(devs))
+		var totalMiB int64
+		for _, d := range devs {
+			totalMiB += d.TotalMiB
+			parts = append(parts, fmt.Sprintf("GPU %d: %s (%.1f / %.1f GB)", d.Index, d.Name, float64(d.UsedMiB)/1024.0, float64(d.TotalMiB)/1024.0))
+		}
+		log.Printf("janus: detected %d GPU(s), %.1f GB combined VRAM — %s", len(devs), float64(totalMiB)/1024.0, strings.Join(parts, " | "))
+	}
+
 	backend, err := startInferenceEngine()
 	reqBackend := normalizedInferenceBackend()
 	logInferenceStartup(reqBackend, backend, err)
@@ -474,6 +486,12 @@ func main() {
 	mux.HandleFunc("/config/request-log", auth.Middleware(auth.RoleReadonly, r.handle_request_log))
 	mux.HandleFunc("/config/model-folders", auth.Middleware(auth.RoleAdmin, r.handle_config_model_folders))
 	mux.HandleFunc("/models/scan-pc", auth.Middleware(auth.RoleAdmin, r.handle_models_scan_pc))
+	mux.HandleFunc("/models/recommended", auth.Middleware(auth.RoleReadonly, r.handle_models_recommended))
+
+	reqlog.Init()
+	if !requestLogEnabled() {
+		reqlog.SetDiskEnabled(false)
+	}
 
 	mux.HandleFunc("/auth/me", auth.HandleMe)
 
@@ -492,7 +510,7 @@ func main() {
 	go func() {
 		log.Printf("janus v%s listening on %s", AppVersion, addr)
 		register_tool_registry(addr)
-		go checkForUpdates()
+		startUpdateChecker()
 		firstRunPCScan()
 		go openBrowserAfterBind(addr)
 		errc <- srv.Serve(ln)

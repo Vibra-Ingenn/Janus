@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"janus/pkg/features"
+	"janus/pkg/vramfit"
 )
 
 // GlobalBudget is the package-level VRAM tracker shared by all backends.
@@ -23,14 +25,19 @@ func init() {
 
 // EngineStatus holds a snapshot of backend state for the /engine/status endpoint.
 type EngineStatus struct {
-	Backend     string `json:"backend"`
-	ModelLoaded bool   `json:"model_loaded"`
-	ModelPath   string `json:"model_path"`
-	CtxSize     uint32 `json:"ctx_size,omitempty"`
-	GpuLayers   int    `json:"gpu_layers,omitempty"`
-	VRAMUsedMB  int64  `json:"vram_used_mb"`
-	VRAMFreeMB  int64  `json:"vram_free_mb"`
-	VRAMCeilMB  int64  `json:"vram_ceil_mb"`
+	Backend          string           `json:"backend"`
+	ModelLoaded      bool             `json:"model_loaded"`
+	ModelPath        string           `json:"model_path"`
+	CtxSize          uint32           `json:"ctx_size,omitempty"`
+	GpuLayers        int              `json:"gpu_layers,omitempty"`
+	BlockCount       int              `json:"block_count,omitempty"`
+	GpuLayerParts    string           `json:"gpu_layer_parts,omitempty"`
+	VRAMUsedMB       int64            `json:"vram_used_mb"`
+	VRAMFreeMB       int64            `json:"vram_free_mb"`
+	VRAMCeilMB       int64            `json:"vram_ceil_mb"`
+	VRAMBudgetBytes  int64            `json:"vram_budget_bytes"`
+	GPUSummary       string           `json:"gpu_summary,omitempty"`
+	GraphicsDevices  []vramfit.Device `json:"graphics_devices,omitempty"`
 }
 
 type activeModelProvider interface {
@@ -38,6 +45,7 @@ type activeModelProvider interface {
 	ActiveModelLoaded() bool
 	ActiveCtxSize() uint32
 	ActiveGPULayers() int
+	ActiveBlockCount() int
 }
 
 // Provider is the inference backend contract.
@@ -82,10 +90,34 @@ var ErrGPUOOM = errors.New("janus/engine: GPU out of memory")
 // GetEngineStatus returns a live snapshot of VRAM usage.
 func GetEngineStatus(p Provider) EngineStatus {
 	const mb = 1024 * 1024
+	budget := VRAMBudgetBytes()
+	liveDevs := LiveGPUDevices()
+	usedMB := GlobalBudget.Used() / mb
+	freeMB := GlobalBudget.Available() / mb
+	ceilMB := budget / mb
+	if len(liveDevs) > 0 {
+		var sumUsed, sumFree, sumTotal int64
+		for _, d := range liveDevs {
+			if !d.Enabled {
+				continue
+			}
+			sumUsed += d.UsedMiB
+			sumFree += d.FreeMiB
+			sumTotal += d.TotalMiB
+		}
+		if sumTotal > 0 {
+			usedMB = sumUsed
+			freeMB = sumFree
+			ceilMB = sumTotal
+		}
+	}
 	s := EngineStatus{
-		VRAMCeilMB: GlobalBudget.ceiling / mb,
-		VRAMUsedMB: GlobalBudget.Used() / mb,
-		VRAMFreeMB: GlobalBudget.Available() / mb,
+		VRAMCeilMB:      ceilMB,
+		VRAMBudgetBytes: budget,
+		VRAMUsedMB:      usedMB,
+		VRAMFreeMB:      freeMB,
+		GPUSummary:      GPUSummary(),
+		GraphicsDevices: liveDevs,
 	}
 	if p != nil {
 		s.Backend = p.Backend()
@@ -96,6 +128,13 @@ func GetEngineStatus(p Provider) EngineStatus {
 			}
 			s.CtxSize = amp.ActiveCtxSize()
 			s.GpuLayers = amp.ActiveGPULayers()
+			bc := amp.ActiveBlockCount()
+			s.BlockCount = bc
+			if bc > 0 && s.GpuLayers > 0 && s.GpuLayers < bc {
+				s.GpuLayerParts = fmt.Sprintf("%d of %d", s.GpuLayers, bc)
+			} else if bc > 0 && s.GpuLayers == 0 {
+				s.GpuLayerParts = "processor only"
+			}
 		}
 		if s.ModelPath == "" {
 			s.ModelPath = DisplayModelPath(strings.TrimSpace(os.Getenv("JANUS_MODEL_PATH")))
@@ -146,6 +185,11 @@ func InitFromEnv() (Provider, error) {
 		return nil, nil
 	default:
 		p, err = NewVulkanBackend(libPath, gpuLayers, maxTokens)
+		if err == nil && gpuLayersStr != "" {
+			if vb, ok := p.(*VulkanBackend); ok {
+				vb.gpuLayersFixed = true
+			}
+		}
 	}
 
 	if err != nil {
@@ -155,7 +199,9 @@ func InitFromEnv() (Provider, error) {
 	if modelPath != "" && !features.DeferModelLoad() {
 		if loadErr := p.LoadModel(modelPath); loadErr != nil {
 			p.Unload()
-			return nil, fmt.Errorf("janus/engine: load model %q: %w", modelPath, loadErr)
+			_ = os.Setenv("JANUS_DEFER_MODEL_LOAD", "1")
+			log.Printf("janus/engine: could not load %q at startup (%v) — pick a model in My Models", DisplayModelPath(modelPath), loadErr)
+			return p, nil
 		}
 	}
 

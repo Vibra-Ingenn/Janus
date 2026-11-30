@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"janus/pkg/engine"
 	"janus/pkg/format"
+	"janus/pkg/reqlog"
 	"net/http"
 	"os"
 	"strings"
@@ -270,6 +271,7 @@ func (r *router) handle_v1_chat_completions(w http.ResponseWriter, req *http.Req
 	}
 
 	if r.provider != nil {
+		reqlog.SetWhere(req.Context(), "This PC")
 		r.completions_local(w, req, oai_req, reqID, created, modelName)
 	} else {
 		sessionID := strings.TrimSpace(req.Header.Get("X-Session-ID"))

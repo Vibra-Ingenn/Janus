@@ -15,10 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"janus/pkg/vramfit"
 )
 
 // BaseURL is the Hugging Face site; tests point it at a local server.
@@ -146,39 +147,60 @@ func Files(ctx context.Context, repo string, vramBytes int64) ([]File, error) {
 		files = append(files, *f)
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Size > files[j].Size })
-	for i := range files {
-		if files[i].Fit == "yes" {
-			files[i].Best = true // biggest file that fits
-			break
-		}
-	}
+	markBestForPC(files)
 	return files, nil
 }
 
-// Fit says whether a model file runs fully on the graphics card ("yes"), needs some of it on the CPU
-// ("partly"), or is too big to be practical ("too_big"). About 1.5 GB is kept back for the context.
-func Fit(fileBytes, vramBytes int64) string {
-	const headroom = int64(1536) << 20
+func quantQualityScore(quant string) int {
+	q := strings.ToUpper(quant)
 	switch {
-	case vramBytes <= 0:
-		return "partly"
-	case fileBytes+headroom <= vramBytes:
-		return "yes"
-	case fileBytes <= vramBytes*2:
-		return "partly"
+	case strings.Contains(q, "F16") || strings.Contains(q, "BF16"):
+		return 95
+	case strings.Contains(q, "Q8"):
+		return 85
+	case strings.Contains(q, "Q6"):
+		return 75
+	case strings.Contains(q, "Q5"):
+		return 65
+	case strings.Contains(q, "Q4"):
+		return 55
+	case strings.Contains(q, "Q3") || strings.Contains(q, "IQ3"):
+		return 35
+	case strings.Contains(q, "Q2") || strings.Contains(q, "IQ2"):
+		return 15
 	default:
-		return "too_big"
+		return 40
 	}
+}
+
+func markBestForPC(files []File) {
+	best := -1
+	bestScore := -1
+	var bestSize int64
+	for i, f := range files {
+		if f.Fit != "yes" {
+			continue
+		}
+		score := quantQualityScore(f.Quant)
+		if score > bestScore || (score == bestScore && f.Size > bestSize) {
+			bestScore = score
+			bestSize = f.Size
+			best = i
+		}
+	}
+	if best >= 0 {
+		files[best].Best = true
+	}
+}
+
+// Fit delegates to pkg/vramfit (one rule for server and UI).
+func Fit(fileBytes, vramBytes int64) string {
+	return vramfit.Fit(fileBytes, vramBytes)
 }
 
 // VRAMBudgetBytes reads the same graphics memory budget the rest of Janus uses.
 func VRAMBudgetBytes() int64 {
-	const defaultMiB = 12083
-	mb, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("JANUS_VRAM_CEILING_MB")), 10, 64)
-	if err != nil || mb <= 0 {
-		mb = defaultMiB
-	}
-	return mb << 20
+	return vramfit.BudgetBytes()
 }
 
 func validRepo(repo string) bool {
@@ -280,10 +302,14 @@ func (m *Manager) Start(repo string, f File, destDir string) (*Job, error) {
 		return nil, err
 	}
 	id := jobID(repo, f.Name)
+	dest := filepath.Join(destDir, f.Name)
+	if st, err := os.Stat(dest); err == nil && st.Size() > 0 {
+		return nil, errors.New("Already on this PC")
+	}
 	m.mu.Lock()
 	if j, ok := m.jobs[id]; ok && j.State == "downloading" {
 		m.mu.Unlock()
-		return j, nil
+		return nil, errors.New("Already downloading")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	j := &Job{ID: id, Repo: repo, Name: f.Name, Total: f.Size, State: "downloading", parts: f.Parts, destDir: destDir, cancel: cancel}

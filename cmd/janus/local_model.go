@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http"
 	"strings"
 
 	"janus/pkg/routerconfig"
@@ -34,8 +33,4 @@ func (r *router) ensureLocalModelForChat(modelName, task string) error {
 		path, backendID = resolveLocalGGUF(strings.TrimSpace(modelName), task)
 	}
 	return r.loadLocalGGUF(path, backendID)
-}
-
-func writeLocalModelLoadError(w http.ResponseWriter, err error) {
-	write_json(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 }

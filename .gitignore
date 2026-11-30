@@ -62,6 +62,10 @@ backend_config.json
 
 # Runtime model settings beside the binary (may contain local paths)
 cmd/janus/data/model-settings.json
+data/model-settings.json
+**/data/model-settings.json
+data/request_log.jsonl
+**/data/request_log.jsonl
 janus_settings.json
 **/janus_settings.json
 
@@ -102,3 +106,6 @@ models/*
 
 # Runtime state written by Janus (last model loaded)
 data/model-settings.json
+
+# Local picture folder: stays on this PC, never published.
+pics/

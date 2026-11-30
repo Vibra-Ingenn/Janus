@@ -1,11 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"janus/pkg/config"
 	"janus/pkg/discover"
+	"janus/pkg/engine"
 )
 
 func (r *router) handle_models_list(w http.ResponseWriter, req *http.Request) {
@@ -26,17 +30,33 @@ func (r *router) handle_models_list(w http.ResponseWriter, req *http.Request) {
 		Source    string   `json:"source,omitempty"`
 		Kind      string   `json:"kind,omitempty"`
 		Aliases   []string `json:"aliases,omitempty"`
+		GpuParts  string   `json:"gpu_layer_parts,omitempty"`
+		SpeedTPS  float64  `json:"speed_tps,omitempty"`
+		SpeedNote string   `json:"speed_note,omitempty"`
+		Loaded    bool     `json:"loaded,omitempty"`
 	}
 	var models []modelEntry
 
 	seen := map[string]bool{}
+
+	profiles := config.ListProfiles()
+
+	activePath := ""
+	if r.provider != nil {
+		if amp, ok := r.provider.(interface{ ActiveModelPath() string }); ok {
+			activePath = strings.TrimSpace(amp.ActiveModelPath())
+		}
+	}
+	if activePath == "" {
+		activePath = strings.TrimSpace(os.Getenv("JANUS_MODEL_PATH"))
+	}
 
 	for _, m := range discover.ScanLocalGGUF() {
 		if seen[m.Name] {
 			continue
 		}
 		seen[m.Name] = true
-		models = append(models, modelEntry{
+		ent := modelEntry{
 			Name:      m.Name,
 			Path:      m.Path,
 			Size:      m.Size,
@@ -47,7 +67,28 @@ func (r *router) handle_models_list(w http.ResponseWriter, req *http.Request) {
 			Source:    m.Source,
 			Kind:      m.Kind,
 			Aliases:   m.Aliases,
-		})
+		}
+		if activePath != "" && engine.PathsEquivalent(activePath, m.Path) {
+			ent.Loaded = true
+		} else if activePath != "" && filepath.Base(activePath) == filepath.Base(m.Path) {
+			if st, err := os.Stat(m.Path); err == nil {
+				if ast, err2 := os.Stat(activePath); err2 == nil && st.Size() == ast.Size() {
+					ent.Aliases = append(ent.Aliases, "Same model, other copy")
+				}
+			}
+		}
+		if p, ok := profiles[m.Path]; ok {
+			if p.BlockCount > 0 && p.GpuLayers > 0 && p.GpuLayers < p.BlockCount {
+				ent.GpuParts = fmt.Sprintf("Runs partly on your graphics card (%d of %d parts)", p.GpuLayers, p.BlockCount)
+			} else if p.GpuLayers == 0 && p.BlockCount > 0 {
+				ent.GpuParts = "Runs on the processor"
+			}
+			if p.SpeedTPS > 0 {
+				ent.SpeedTPS = p.SpeedTPS
+				ent.SpeedNote = fmt.Sprintf("About %.0f words a second on this PC", p.SpeedTPS)
+			}
+		}
+		models = append(models, ent)
 	}
 
 	for _, entry := range list_configured_model_entries() {

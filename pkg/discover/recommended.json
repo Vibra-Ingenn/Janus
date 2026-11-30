@@ -1,0 +1,43 @@
+{
+  "checked_at": "2026-11-04",
+  "tasks": {
+    "chat": [
+      {
+        "repo": "bartowski/Llama-3.1-8B-Lexi-Uncensored-V2-GGUF",
+        "file": "Llama-3.1-8B-Lexi-Uncensored_V2_Q8.gguf",
+        "size_gb": 8.5,
+        "why": "Small enough for most cards and good at everyday chat."
+      },
+      {
+        "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+        "file": "qwen2.5-7b-instruct-q4_k_m.gguf",
+        "size_gb": 4.7,
+        "why": "Fast replies and strong at following instructions."
+      }
+    ],
+    "writing": [
+      {
+        "repo": "Qwen/Qwen2.5-14B-Instruct-GGUF",
+        "file": "qwen2.5-14b-instruct-q4_k_m.gguf",
+        "size_gb": 9.0,
+        "why": "Longer, clearer prose than tiny chat models."
+      }
+    ],
+    "coding": [
+      {
+        "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+        "file": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+        "size_gb": 4.7,
+        "why": "Built for code questions and small enough to load quickly."
+      }
+    ],
+    "reading": [
+      {
+        "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+        "file": "qwen2.5-7b-instruct-q4_k_m.gguf",
+        "size_gb": 4.7,
+        "why": "Handles long pasted text and summarises well."
+      }
+    ]
+  }
+}

@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
 // AppVersion is the current release. Bump this on every release so deployed
 // instances can detect that an update is available.
-const AppVersion = "0.2.0"
+const AppVersion = "0.3.0"
+
+const defaultUpdateRepo = "Vibra-Ingenn/Janus"
 
 var (
 	buildTime   = "dev"
@@ -30,21 +33,42 @@ type VersionInfo struct {
 	Repo        string `json:"repo,omitempty"`
 }
 
-var globalVersionInfo = VersionInfo{
-	Current:     AppVersion,
-	BuildTime:   buildTime,
-	BuildCommit: buildCommit,
+var (
+	globalVersionInfo VersionInfo
+	versionMu         sync.RWMutex
+	lastUpdateCheck   time.Time
+)
+
+func init() {
+	globalVersionInfo = VersionInfo{
+		Current:     AppVersion,
+		BuildTime:   buildTime,
+		BuildCommit: buildCommit,
+	}
+}
+
+func updateRepoFromEnv() string {
+	if r := strings.TrimSpace(os.Getenv("JANUS_UPDATE_REPO")); r != "" {
+		return r
+	}
+	return defaultUpdateRepo
 }
 
 // checkForUpdates queries the GitHub releases API for a newer version.
-// Set JANUS_UPDATE_REPO=owner/repo to enable (e.g. "yourname/janus").
-// Runs once at startup in a goroutine; result is cached in globalVersionInfo.
 func checkForUpdates() {
-	repo := strings.TrimSpace(os.Getenv("JANUS_UPDATE_REPO"))
-	if repo == "" {
-		log.Printf("version: update checks disabled (set JANUS_UPDATE_REPO=owner/repo to enable)")
+	if !updatesCheckEnabled() {
+		log.Printf("version: update checks off (settings or Use only this PC)")
 		return
 	}
+	repo := updateRepoFromEnv()
+
+	versionMu.Lock()
+	if !lastUpdateCheck.IsZero() && time.Since(lastUpdateCheck) < 24*time.Hour {
+		versionMu.Unlock()
+		return
+	}
+	lastUpdateCheck = time.Now()
+	versionMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
@@ -76,20 +100,36 @@ func checkForUpdates() {
 
 	latest := strings.TrimPrefix(release.TagName, "v")
 	current := strings.TrimPrefix(AppVersion, "v")
+	behind := versionOlder(current, latest)
 
+	versionMu.Lock()
 	globalVersionInfo.Repo = repo
 	globalVersionInfo.Latest = release.TagName
 	globalVersionInfo.UpdateURL = release.HTMLURL
-	globalVersionInfo.Behind = latest != current
+	globalVersionInfo.Behind = behind
+	versionMu.Unlock()
 
-	if globalVersionInfo.Behind {
-		log.Printf("⚠️  version: UPDATE AVAILABLE %s → %s — %s", AppVersion, release.TagName, release.HTMLURL)
+	if behind {
+		log.Printf("version: UPDATE AVAILABLE %s → %s — %s", AppVersion, release.TagName, release.HTMLURL)
 	} else {
 		log.Printf("version: up to date (%s)", AppVersion)
 	}
 }
 
-func (r *router) handle_version(w http.ResponseWriter, req *http.Request) {
-	write_json(w, http.StatusOK, globalVersionInfo)
+func startUpdateChecker() {
+	go checkForUpdates()
+	go func() {
+		t := time.NewTicker(24 * time.Hour)
+		defer t.Stop()
+		for range t.C {
+			checkForUpdates()
+		}
+	}()
 }
 
+func (r *router) handle_version(w http.ResponseWriter, req *http.Request) {
+	versionMu.RLock()
+	info := globalVersionInfo
+	versionMu.RUnlock()
+	write_json(w, http.StatusOK, info)
+}

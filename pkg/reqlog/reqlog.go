@@ -2,6 +2,7 @@ package reqlog
 
 import (
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -9,9 +10,11 @@ import (
 
 // Entry is one API request for the Server screen.
 type Entry struct {
+	TimeISO  string `json:"time_iso,omitempty"`
 	Time     string `json:"time"`
 	Client   string `json:"client"`
 	Model    string `json:"model"`
+	Where    string `json:"where,omitempty"`
 	Tokens   string `json:"tokens"`
 	Speed    string `json:"speed"`
 	Result   string `json:"result"`
@@ -33,10 +36,17 @@ func Record(e Entry) {
 	if paused {
 		return
 	}
+	if e.TimeISO == "" {
+		e.TimeISO = time.Now().Format(time.RFC3339)
+	}
+	if e.Time == "" {
+		e.Time = time.Now().Format("15:04:05")
+	}
 	entries = append([]Entry{e}, entries...)
 	if len(entries) > maxEntries {
 		entries = entries[:maxEntries]
 	}
+	go appendDisk(e)
 }
 
 // List returns recent entries.
@@ -48,11 +58,14 @@ func List() []Entry {
 	return out
 }
 
-// Clear removes all entries.
+// Clear removes all entries and truncates the on-disk log.
 func Clear() {
 	mu.Lock()
 	defer mu.Unlock()
 	entries = nil
+	diskMu.Lock()
+	_ = os.Remove(logPath())
+	diskMu.Unlock()
 }
 
 // SetPaused freezes recording.
@@ -92,12 +105,23 @@ func Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		ctx, _ := attachMeta(r.Context())
+		r = r.WithContext(ctx)
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		model := r.URL.Query().Get("model")
+		where, model, tokens := readMeta(r.Context())
+		if model == "" {
+			model = r.URL.Query().Get("model")
+		}
 		if model == "" {
 			model = "—"
+		}
+		if where == "" {
+			where = "This PC"
+		}
+		if tokens == "" {
+			tokens = "—"
 		}
 		client := r.Header.Get("X-Client-Name")
 		if client == "" {
@@ -114,7 +138,8 @@ func Middleware(next http.Handler) http.Handler {
 			Time:   start.Format("15:04:05"),
 			Client: client,
 			Model:  model,
-			Tokens: "—",
+			Where:  where,
+			Tokens: tokens,
 			Speed:  time.Since(start).Round(time.Millisecond).String(),
 			Result: res,
 			Status: sw.status,

@@ -57,8 +57,11 @@ func TestApplyStartupDefaultsPicksModel(t *testing.T) {
 	os.Unsetenv("INFERENCE_BACKEND")
 
 	snap := ApplyStartupDefaults()
-	if snap.AppliedModelPath == "" {
-		t.Fatal("expected applied model path")
+	if snap.AppliedModelPath != "" {
+		t.Fatalf("should not auto-pick a model, got %q", snap.AppliedModelPath)
+	}
+	if os.Getenv("JANUS_DEFER_MODEL_LOAD") != "1" {
+		t.Fatalf("expected defer load, got JANUS_DEFER_MODEL_LOAD=%q", os.Getenv("JANUS_DEFER_MODEL_LOAD"))
 	}
 	if os.Getenv("INFERENCE_BACKEND") != "vulkan" {
 		t.Fatalf("backend=%q", os.Getenv("INFERENCE_BACKEND"))

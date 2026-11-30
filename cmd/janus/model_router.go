@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"janus/pkg/engine"
+	"janus/pkg/reqlog"
 	"janus/pkg/routerconfig"
 )
 
@@ -206,12 +207,15 @@ func (r *router) route_by_model(
 	}
 	switch route.kind {
 	case "openrouter":
+		reqlog.SetWhere(req.Context(), "OpenRouter")
 		r.completions_openrouter(w, req, oai_req, req_id, created, route.model, route.backend_id)
 		return true
 	case "gemini":
+		reqlog.SetWhere(req.Context(), "Gemini")
 		r.completions_gemini(w, req, oai_req, req_id, created, route.model, route.backend_id)
 		return true
 	case "anthropic":
+		reqlog.SetWhere(req.Context(), "Claude")
 		r.completions_anthropic(w, req, oai_req, req_id, created, route.model, route.backend_id)
 		return true
 	case "local":
@@ -228,6 +232,7 @@ func (r *router) route_by_model(
 		if label == "" {
 			label = "local"
 		}
+		reqlog.SetWhere(req.Context(), "This PC")
 		r.completions_local(w, req, oai_req, req_id, created, label)
 		return true
 	default:

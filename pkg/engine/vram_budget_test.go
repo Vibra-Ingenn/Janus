@@ -1,8 +1,13 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+
+	"janus/pkg/vramfit"
+)
 
 func TestVRAMCeilingBytesFromEnv(t *testing.T) {
+	vramfit.ResetForTest()
 	t.Setenv(VRAMCeilingEnvVar, "9728")
 	got := VRAMCeilingBytesFromEnv()
 	want := int64(9728 * 1024 * 1024)
@@ -12,9 +17,11 @@ func TestVRAMCeilingBytesFromEnv(t *testing.T) {
 }
 
 func TestVRAMCeilingBytesFromEnvFallsBackOnInvalidValue(t *testing.T) {
+	vramfit.ResetForTest()
 	t.Setenv(VRAMCeilingEnvVar, "nope")
-	if got := VRAMCeilingBytesFromEnv(); got != DefaultVRAMCeiling {
-		t.Fatalf("VRAMCeilingBytesFromEnv() = %d, want default %d", got, DefaultVRAMCeiling)
+	got := VRAMCeilingBytesFromEnv()
+	if got <= 0 {
+		t.Fatalf("VRAMCeilingBytesFromEnv() = %d, want positive budget", got)
 	}
 }
 

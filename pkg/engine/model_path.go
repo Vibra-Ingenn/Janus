@@ -43,6 +43,24 @@ func DisplayModelPath(absPath string) string {
 	return filepath.ToSlash(absPath)
 }
 
+// PathsEquivalent reports whether two paths refer to the same model file on disk.
+func PathsEquivalent(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	stA, errA := os.Stat(a)
+	stB, errB := os.Stat(b)
+	if errA == nil && errB == nil && os.SameFile(stA, stB) {
+		return true
+	}
+	return false
+}
+
 // SameModelFile reports whether the provider already has path loaded (resolved absolute path).
 func SameModelFile(p Provider, path string) (bool, error) {
 	resolved, err := ResolveModelPath(path)
@@ -62,7 +80,7 @@ func SameModelFile(p Provider, path string) (bool, error) {
 	}
 	activeResolved, err := ResolveModelPath(active)
 	if err != nil {
-		return filepath.Clean(active) == filepath.Clean(resolved), nil
+		return PathsEquivalent(active, resolved), nil
 	}
-	return filepath.Clean(activeResolved) == filepath.Clean(resolved), nil
+	return PathsEquivalent(activeResolved, resolved), nil
 }

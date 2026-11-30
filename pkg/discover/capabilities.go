@@ -366,9 +366,9 @@ func ApplyStartupDefaults() Snapshot {
 	}
 
 	if envBlank("JANUS_MODEL_PATH") && len(snap.LocalGGUF) > 0 {
-		if chosen, ok := PickLocalGGUF(snap.LocalGGUF); ok {
-			_ = os.Setenv("JANUS_MODEL_PATH", chosen.Path)
-			snap.AppliedModelPath = chosen.Path
+		if envUnset("JANUS_DEFER_MODEL_LOAD") {
+			_ = os.Setenv("JANUS_DEFER_MODEL_LOAD", "1")
+			snap.DeferModelLoad = true
 		}
 	}
 

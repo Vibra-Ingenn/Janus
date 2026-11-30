@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 
+	"janus/pkg/config"
 	"janus/pkg/engine"
 )
 
@@ -45,22 +46,67 @@ func (r *router) hotSwapLocalModel(modelPath string, opts modelSwapOptions) (dis
 		return displayPath, nil
 	}
 
-	if configurer, ok := r.provider.(loadParamConfigurer); ok && opts.GpuLayers != nil {
-		configurer.SetLoadParams(opts.CtxSize, *opts.GpuLayers)
-	} else if configurer, ok := r.provider.(loadParamConfigurer); ok && opts.CtxSize > 0 {
-		type gpuLayerReader interface {
-			ActiveGPULayers() int
-		}
+	if configurer, ok := r.provider.(loadParamConfigurer); ok {
+		ctxSize := opts.CtxSize
 		gpuL := -1
-		if gl, ok := r.provider.(gpuLayerReader); ok {
-			gpuL = gl.ActiveGPULayers()
+		useFixed := false
+		if opts.GpuLayers != nil {
+			gpuL = *opts.GpuLayers
+			useFixed = true
+		} else if prof, ok := config.ProfileForPath(resolved); ok && (prof.BlockCount > 0 || prof.CtxSize > 0 || prof.GpuLayers != 0) {
+			gpuL = prof.GpuLayers
+			if prof.CtxSize > 0 {
+				ctxSize = prof.CtxSize
+			}
 		}
-		configurer.SetLoadParams(opts.CtxSize, gpuL)
+		if ctxSize == 0 {
+			if prof, ok := config.ProfileForPath(resolved); ok && prof.CtxSize > 0 {
+				ctxSize = prof.CtxSize
+			}
+		}
+		if ctxSize == 0 {
+			type gpuLayerReader interface {
+				ActiveGPULayers() int
+				ActiveCtxSize() uint32
+			}
+			if gl, ok := r.provider.(gpuLayerReader); ok {
+				if gpuL < 0 {
+					gpuL = gl.ActiveGPULayers()
+				}
+				if ctxSize == 0 {
+					ctxSize = gl.ActiveCtxSize()
+				}
+			}
+		}
+		configurer.SetLoadParams(ctxSize, gpuL)
+		if useFixed {
+			if vb, ok := r.provider.(*engine.VulkanBackend); ok {
+				vb.SetLoadParamsFixed(ctxSize, gpuL)
+			}
+		}
 	}
 
 	log.Printf("janus: hot-swapping model to %q", displayPath)
 	if err := r.provider.LoadModel(modelPath); err != nil {
 		return displayPath, err
+	}
+
+	if amp, ok := r.provider.(interface {
+		ActiveGPULayers() int
+		ActiveCtxSize() uint32
+		ActiveBlockCount() int
+	}); ok {
+		prof := config.ModelProfile{
+			GpuLayers:  amp.ActiveGPULayers(),
+			CtxSize:    amp.ActiveCtxSize(),
+			BlockCount: amp.ActiveBlockCount(),
+		}
+		if old, ok := config.ProfileForPath(resolved); ok {
+			prof.SpeedTPS = old.SpeedTPS
+			prof.SpeedMeasuredAt = old.SpeedMeasuredAt
+			prof.SpeedGPU = old.SpeedGPU
+		}
+		_ = config.SaveProfileForPath(resolved, prof)
 	}
 
 	label := displayPath
@@ -72,5 +118,6 @@ func (r *router) hotSwapLocalModel(modelPath string, opts modelSwapOptions) (dis
 	r.mu.Unlock()
 
 	log.Printf("janus: model loaded — %q", displayPath)
+	r.schedulePostLoadSpeed(resolved)
 	return displayPath, nil
 }

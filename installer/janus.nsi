@@ -46,6 +46,7 @@ Section "Janus (required)" SecMain
 
     SetOutPath "$INSTDIR"
     File /r "..\dist\*.*"
+    File "README.txt"
 
     ; ── webui ──────────────────────────────────────────────────────────────────
     File "..\webui.html"

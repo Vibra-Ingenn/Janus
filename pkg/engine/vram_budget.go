@@ -2,10 +2,9 @@ package engine
 
 import (
 	"fmt"
-	"os"
-	"strconv"
-	"strings"
 	"sync"
+
+	"janus/pkg/vramfit"
 )
 
 // DefaultVRAMCeiling is 11.8 GiB (12083 MiB) — model weights + KV context budget before OOM risk.
@@ -40,18 +39,19 @@ func NewVRAMBudget(ceilingBytes int64) *VRAMBudget {
 	}
 }
 
-// VRAMCeilingBytesFromEnv returns the configured VRAM budget in bytes.
-// Empty, invalid, or non-positive values fall back to DefaultVRAMCeiling.
+// VRAMCeilingBytesFromEnv returns the configured VRAM budget in bytes (all GPUs when probed).
 func VRAMCeilingBytesFromEnv() int64 {
-	raw := strings.TrimSpace(os.Getenv(VRAMCeilingEnvVar))
-	if raw == "" {
-		return DefaultVRAMCeiling
+	vramfit.Warm()
+	return vramfit.BudgetBytes()
+}
+
+// SetCeiling replaces the VRAM tracker ceiling after GPU probing.
+func (v *VRAMBudget) SetCeiling(ceilingBytes int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if ceilingBytes > 0 {
+		v.ceiling = ceilingBytes
 	}
-	mb, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || mb <= 0 {
-		return DefaultVRAMCeiling
-	}
-	return mb * 1024 * 1024
 }
 
 // Claim reserves estimatedBytes for agentID.

@@ -33,19 +33,47 @@
       const bar = pill.querySelector(".bar i");
       if (bar && ceil > 0) bar.style.width = Math.min(100, (used / ceil) * 100) + "%";
       const vramMeta = pill.querySelector(".vram .meta");
-      if (vramMeta) vramMeta.textContent = "VRAM " + (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB";
+      if (vramMeta) {
+        const devs = eng.graphics_devices || [];
+        const line = devs.length > 1
+          ? devs.length + " GPUs · " + (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB"
+          : ("VRAM " + (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB");
+        vramMeta.textContent = line;
+        vramMeta.title = devs.length
+          ? devs.map(d => "GPU " + d.index + " " + (d.name || "GPU") + ": " + ((d.used_mib || 0) / 1024).toFixed(1) + " / " + (d.total_mib / 1024).toFixed(1) + " GB").join(" · ")
+          : line;
+      }
       setText("#stat-loaded", base ? base.replace(/\.gguf$/i, "") : "None");
-      setText("#stat-vram", ceil ? (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB" : "—");
+      const statVram = document.querySelector("#stat-vram");
+      if (statVram) {
+        const devs = eng.graphics_devices || [];
+        if (ceil) {
+          let html = (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB";
+          if (devs.length > 1) {
+            const detail = devs.map(d => {
+              const shortName = (d.name || "GPU " + d.index).replace(/^NVIDIA GeForce\s+/i, "").replace(/\s+Laptop GPU$/i, "");
+              return shortName + ": " + ((d.used_mib || 0) / 1024).toFixed(1) + "/" + (d.total_mib / 1024).toFixed(1) + " GB";
+            }).join(" · ");
+            html += '<div style="font-size:11px;font-weight:400;color:var(--text-2);margin-top:4px;line-height:1.35">' + escapeHtml(detail) + "</div>";
+          }
+          statVram.innerHTML = html;
+        } else {
+          statVram.textContent = "—";
+        }
+      }
       const endpoint = document.querySelector(".top-right .endpoint");
       if (endpoint && cfg.api_base) endpoint.textContent = cfg.api_base.replace(/^https?:\/\//, "");
     } catch (_) {}
   }
 
-  // Same rule Discover uses (pkg/hfhub Fit): room for the file plus 1.5 GB = yes; up to twice the memory = partly.
-  function fitTag(bytes, vramMB) {
-    if (!bytes || !vramMB) return '<span class="note">—</span>';
-    const vram = vramMB * 1024 * 1024;
-    const fit = bytes + 1.5 * 1024 ** 3 <= vram ? "yes" : bytes <= 2 * vram ? "partly" : "too_big";
+  function fitFromBudget(bytes, budgetBytes) {
+    if (!bytes || !budgetBytes) return null;
+    return bytes + 1.5 * 1024 ** 3 <= budgetBytes ? "yes" : bytes <= 2 * budgetBytes ? "partly" : "too_big";
+  }
+
+  function fitTag(bytes, budgetBytes) {
+    if (!bytes || !budgetBytes) return '<span class="note">—</span>';
+    const fit = fitFromBudget(bytes, budgetBytes);
     const [cls, label] = FIT[fit];
     return '<span class="tag ' + cls + '"><i></i>' + label + "</span>";
   }
@@ -57,6 +85,7 @@
       const [data, eng] = await Promise.all([j("/models/list"), j("/engine/status")]);
       const models = data.models || [];
       // The engine reports C:/ paths and the list gives C:\ paths; compare them the same way.
+      const budget = eng.vram_budget_bytes || (eng.vram_ceil_mb ? eng.vram_ceil_mb * 1024 * 1024 : 0);
       const samePath = p => String(p || "").replace(/\\/g, "/").toLowerCase();
       const loadedPath = samePath(eng.model_path);
       tbody.innerHTML = "";
@@ -66,7 +95,7 @@
       for (const m of models) {
         const tr = document.createElement("tr");
         const size = m.size_bytes ? fmtGB(m.size_bytes) : "—";
-        const isLoaded = loadedPath && m.path && loadedPath === samePath(m.path);
+        const isLoaded = !!m.loaded || (loadedPath && m.path && loadedPath === samePath(m.path));
         const loadBtn = isLoaded
           ? '<button class="btn sm" data-unload>Unload</button>'
           : '<button class="btn sm primary" data-load="' + escapeAttr(m.path || m.name) + '">Load</button>';
@@ -77,9 +106,11 @@
           (m.kind === "embedding" ? ' <span class="tag warn" style="margin-left:6px" title="Turns text into numbers for search tools. It can\'t chat."><i></i>Embedding, not for chat</span>' : "") +
           '</div>' +
           (m.aliases && m.aliases.length ? '<div class="note">Same file as: ' + escapeHtml(m.aliases.join(", ")) + '</div>' : "") +
+          (m.gpu_layer_parts ? '<div class="note">' + escapeHtml(m.gpu_layer_parts) + '</div>' : "") +
+          (m.speed_note ? '<div class="note">' + escapeHtml(m.speed_note) + '</div>' : "") +
           '<div class="path">' + escapeHtml(m.path || "") + '</div></td>' +
           '<td class="mono hide-sm">' + size + '</td>' +
-          '<td style="white-space:nowrap">' + fitTag(m.size_bytes, eng.vram_ceil_mb) + '</td>' +
+          '<td style="white-space:nowrap">' + fitTag(m.size_bytes, budget) + '</td>' +
           '<td><div class="row-actions">' + loadBtn + '</div></td>';
         tbody.appendChild(tr);
       }
@@ -118,21 +149,37 @@
 
   async function refreshRequestLog() {
     const tbody = document.querySelector("#p-server .log tbody");
+    const summaryEl = document.querySelector("#log-summary");
     if (!tbody) return;
     try {
       const data = await j("/config/request-log");
       const rows = data.entries || [];
+      const sum = data.summary || {};
       setText("#stat-requests", String(rows.length));
+      if (summaryEl) {
+        if (sum.local_only) {
+          summaryEl.textContent = "Cloud is switched off.";
+        } else if (sum.total_today > 0 && sum.all_local) {
+          summaryEl.textContent = "Today: " + sum.total_today + " requests. All stayed on this PC.";
+        } else if (sum.total_today > 0 && sum.cloud) {
+          const parts = Object.keys(sum.cloud).map(k => k + " " + sum.cloud[k]).join(", ");
+          summaryEl.textContent = "Today: " + sum.total_today + " requests. Some went to the cloud (" + parts + ").";
+        } else {
+          summaryEl.textContent = "";
+        }
+      }
       tbody.innerHTML = "";
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="note">No requests yet. Point an app at the Server address.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="note">No requests yet. Point an app at the Server address.</td></tr>';
         return;
       }
       for (const e of rows.slice(0, 50)) {
         const tr = document.createElement("tr");
         const ok = e.status < 400;
+        const cloud = e.where && e.where !== "This PC";
         tr.innerHTML =
           "<td>" + escapeHtml(e.time) + "</td><td class=\"c\">" + escapeHtml(e.client || "—") + "</td><td>" + escapeHtml(e.model || "—") + "</td>" +
+          '<td class="' + (cloud ? "warnline" : "") + '">' + escapeHtml(e.where || "This PC") + "</td>" +
           '<td class="hide-sm">' + escapeHtml(e.tokens || "—") + "</td><td>" + escapeHtml(e.speed || "—") + "</td>" +
           '<td><span class="tag ' + (ok ? "ok" : "bad") + '"><i></i>' + escapeHtml(String(e.status)) + "</span></td>";
         tbody.appendChild(tr);
@@ -277,7 +324,7 @@
           fmtCount(r.downloads) + " downloads · updated " + escapeHtml(fmtAgo(r.last_modified)) + "</div></td>";
         tr.addEventListener("click", () => {
           body.querySelectorAll("tr").forEach(x => x.style.background = "");
-          tr.style.background = "rgba(113,112,255,0.07)";
+          tr.style.background = "var(--bg-3)";
           hubFiles(r.id);
         });
         body.appendChild(tr);
@@ -308,7 +355,10 @@
           '<td class="mono" style="white-space:nowrap">' + fmtGB(f.size_bytes) + "</td>" +
           '<td style="white-space:nowrap"><span class="tag ' + cls + '"><i></i>' + label + "</span></td>" +
           '<td><button class="btn sm' + (f.best ? " primary" : "") + '">Download</button></td>';
-        tr.querySelector("button").addEventListener("click", () => hubDownload(repo, f.name));
+        tr.querySelector("button").addEventListener("click", (ev) => {
+          if (ev.target.disabled) return;
+          hubDownload(repo, f.name);
+        });
         body.appendChild(tr);
       }
     } catch (e) {
@@ -316,11 +366,65 @@
     }
   }
 
+  const hubRowState = new Map();
+
+  function setHubRowProgress(repo, name, html) {
+    const body = document.querySelector("#hub-files");
+    if (!body) return;
+    body.querySelectorAll("tr").forEach(tr => {
+      const pathEl = tr.querySelector(".path");
+      if (pathEl && pathEl.textContent === name) {
+        const td = tr.querySelector("td:last-child");
+        if (td) td.innerHTML = html;
+      }
+    });
+  }
+
   async function hubDownload(repo, name) {
+    const key = repo + "/" + name;
+    if (hubRowState.get(key) === "downloading") return;
+    hubRowState.set(key, "downloading");
+    setHubRowProgress(repo, name, '<button class="btn sm" disabled title="Downloading">Downloading… 0%</button><div class="progress" style="margin-top:4px;width:100%;max-width:200px"><i style="width:0%"></i></div>');
     try {
       await j("/models/download", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, name }) });
-    } catch (e) { alert(errText(e)); }
+    } catch (e) {
+      hubRowState.delete(key);
+      setHubRowProgress(repo, name, '<button class="btn sm" data-retry-dl="' + escapeAttr(name) + '">Failed — Retry</button>');
+      document.querySelectorAll('[data-retry-dl="' + name + '"]').forEach(btn => {
+        btn.title = errText(e);
+        btn.addEventListener("click", () => hubDownload(repo, name), { once: true });
+      });
+      return;
+    }
     refreshDownloads();
+    pollHubRow(repo, name, key);
+  }
+
+  async function pollHubRow(repo, name, key) {
+    for (let i = 0; i < 120; i++) {
+      try {
+        const data = await j("/models/downloads");
+        const job = (data.downloads || []).find(d => d.repo === repo && d.name === name);
+        if (!job) break;
+        const pct = job.total_bytes ? Math.min(100, (job.done_bytes / job.total_bytes) * 100) : 0;
+        if (job.state === "downloading" || job.state === "paused") {
+          setHubRowProgress(repo, name,
+            '<button class="btn sm" disabled title="Downloading">Downloading… ' + pct.toFixed(0) + '%</button>' +
+            '<div class="progress" style="margin-top:4px;width:100%;max-width:200px"><i style="width:' + pct.toFixed(1) + '%"></i></div>');
+        }
+        if (job.state === "done") {
+          hubRowState.delete(key);
+          setHubRowProgress(repo, name, '<span class="tag ok"><i></i>Downloaded ✓</span>');
+          return;
+        }
+        if (job.state === "failed") {
+          hubRowState.delete(key);
+          setHubRowProgress(repo, name, '<button class="btn sm">Failed — Retry</button>');
+          return;
+        }
+      } catch (_) {}
+      await new Promise(r => setTimeout(r, 800));
+    }
   }
 
   async function hubAction(id, action) {
@@ -501,6 +605,12 @@
     if (lan) lan.classList.toggle("on", v.JANUS_BIND_LAN === "true" || v.JANUS_BIND_LAN === "1");
     const local = document.querySelector("#set-local-only");
     if (local) local.classList.toggle("on", v.JANUS_LOCAL_ONLY === "true" || v.JANUS_LOCAL_ONLY === "1");
+    const upd = document.querySelector("#set-check-updates");
+    if (upd) upd.classList.toggle("on", v.JANUS_CHECK_UPDATES !== "0" && v.JANUS_CHECK_UPDATES !== "false");
+    const rlog = document.querySelector("#set-request-log");
+    if (rlog) rlog.classList.toggle("on", v.JANUS_REQUEST_LOG !== "0" && v.JANUS_REQUEST_LOG !== "false");
+    const ms = document.querySelector("#set-measure-speed");
+    if (ms) ms.classList.toggle("on", v.JANUS_MEASURE_SPEED !== "0" && v.JANUS_MEASURE_SPEED !== "false");
     const authSw = document.querySelector("#set-auth");
     const authPw = document.querySelector("#set-auth-password");
     if (authSw) {
@@ -601,6 +711,25 @@
       el.classList.toggle("on");
       await saveSetting("JANUS_LOCAL_ONLY", el.classList.contains("on") ? "true" : "false");
     });
+    document.querySelector("#set-check-updates")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_CHECK_UPDATES", el.classList.contains("on") ? "1" : "0");
+    });
+    document.querySelector("#set-request-log")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_REQUEST_LOG", el.classList.contains("on") ? "1" : "0");
+    });
+    document.querySelector("#set-request-log-clear")?.addEventListener("click", async () => {
+      await j("/config/request-log", { method: "DELETE" });
+      refreshRequestLog();
+    });
+    document.querySelector("#set-measure-speed")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_MEASURE_SPEED", el.classList.contains("on") ? "1" : "0");
+    });
     document.querySelector("#set-port")?.addEventListener("change", e => saveListenPort(e.target.value.trim()));
     document.querySelector("#set-auth")?.addEventListener("click", async e => {
       const el = e.currentTarget;
@@ -672,6 +801,58 @@
     if (navigator.clipboard) navigator.clipboard.writeText(text);
   }
 
+  async function refreshUpdateBar() {
+    const bar = document.querySelector("#update-bar");
+    if (!bar) return;
+    try {
+      const v = await j("/version");
+      const dismissed = localStorage.getItem("janus_dismiss_update") === (v.latest || "");
+      if (v.behind && v.latest && !dismissed) {
+        bar.style.display = "flex";
+        setText("#update-bar-text", "Janus " + String(v.latest).replace(/^v/, "") + " is ready.");
+        bar.dataset.url = v.update_url || "";
+      } else {
+        bar.style.display = "none";
+      }
+    } catch (_) {}
+  }
+
+  async function loadTaskPick(task) {
+    const panel = document.querySelector("#task-pick-panel");
+    if (!panel) return;
+    panel.style.display = "block";
+    panel.innerHTML = '<div class="note">Checking models on Hugging Face…</div>';
+    try {
+      const data = await j("/models/recommended?task=" + encodeURIComponent(task));
+      const picks = data.picks || [];
+      if (!picks.length) {
+        panel.innerHTML = '<div class="note">No recommended models passed the live check for this PC.</div>';
+        return;
+      }
+      const p = picks[0];
+      const fit = p.fit === "yes" ? '<span class="tag ok"><i></i>Fits your graphics card</span>' :
+        p.fit === "partly" ? '<span class="tag warn"><i></i>Will be slower: partly on the processor</span>' :
+        '<span class="tag bad"><i></i>Too big for this PC</span>';
+      const local = p.local_path;
+      const btn = local
+        ? '<button class="btn sm primary" data-load-local="' + escapeAttr(p.local_path) + '">Load</button>'
+        : '<button class="btn sm primary" data-dl-repo="' + escapeAttr(p.repo) + '" data-dl-file="' + escapeAttr(p.file) + '">Download and load</button>';
+      panel.innerHTML = '<div class="name">' + escapeHtml(p.file) + '</div><div class="note">' + escapeHtml(p.why) + '</div><div style="margin:8px 0">' + fit + " · " + fmtGB(p.size_bytes) + '</div>' + btn;
+      panel.querySelector("[data-load-local]")?.addEventListener("click", async ev => {
+        const path = ev.target.getAttribute("data-load-local");
+        await j("/models/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model_path: path }) });
+        go("test");
+        refreshTopBar();
+        refreshModels();
+      });
+      panel.querySelector("[data-dl-repo]")?.addEventListener("click", async ev => {
+        await hubDownload(ev.target.getAttribute("data-dl-repo"), ev.target.getAttribute("data-dl-file"));
+      });
+    } catch (e) {
+      panel.innerHTML = '<div class="note">' + escapeHtml(errText(e)) + "</div>";
+    }
+  }
+
   async function refreshVersion() {
     try {
       const v = await j("/version");
@@ -707,6 +888,21 @@
     document.querySelector("#p-test .btn.primary")?.addEventListener("click", sendTest);
     document.querySelector("#hub-search")?.addEventListener("click", hubSearch);
     document.querySelector("#hub-q")?.addEventListener("keydown", e => { if (e.key === "Enter") hubSearch(); });
+    document.querySelectorAll("[data-task-pick]").forEach(btn => {
+      btn.addEventListener("click", () => loadTaskPick(btn.getAttribute("data-task-pick")));
+    });
+    document.querySelector("#update-bar-dismiss")?.addEventListener("click", async () => {
+      try {
+        const v = await j("/version");
+        if (v.latest) localStorage.setItem("janus_dismiss_update", v.latest);
+      } catch (_) {}
+      const bar = document.querySelector("#update-bar");
+      if (bar) bar.style.display = "none";
+    });
+    document.querySelector("#update-bar-open")?.addEventListener("click", () => {
+      const url = document.querySelector("#update-bar")?.dataset.url;
+      if (url) window.open(url, "_blank");
+    });
     document.querySelector("#snip-tabs")?.addEventListener("click", e => {
       const tab = e.target.closest(".tab");
       if (!tab) return;
@@ -736,6 +932,7 @@
     refreshTopBar();
     refreshModels();
     refreshVersion();
+    refreshUpdateBar();
     refreshServerPanel();
     refreshRequestLog();
     refreshPeers();

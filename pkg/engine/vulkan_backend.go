@@ -39,6 +39,7 @@ type VulkanBackend struct {
 	lib          *bridge.LlamaLib
 	libPath      string
 	nGPULayers   int
+	gpuLayersFixed bool
 	maxNewTokens int    // 0 = unlimited (bounded only by context window)
 	nCtxSize     uint32 // context window size; 0 = use default (16384)
 
@@ -52,6 +53,7 @@ type VulkanBackend struct {
 	loaded     bool
 	modelPath  string
 	chatTmpl   string // chat template from GGUF metadata ("" if none)
+	blockCount int    // transformer blocks from GGUF metadata (0 if unknown)
 }
 
 // SamplerParams controls token selection for a single generation call.
@@ -140,6 +142,23 @@ func (v *VulkanBackend) SetLoadParams(ctxSize uint32, gpuLayers int) {
 		v.nCtxSize = ctxSize
 	}
 	v.nGPULayers = gpuLayers
+}
+
+// SetLoadParamsFixed applies user-chosen layer count and skips automatic split retries.
+func (v *VulkanBackend) SetLoadParamsFixed(ctxSize uint32, gpuLayers int) {
+	v.stateMu.Lock()
+	defer v.stateMu.Unlock()
+	if ctxSize > 0 {
+		v.nCtxSize = ctxSize
+	}
+	v.nGPULayers = gpuLayers
+	v.gpuLayersFixed = true
+}
+
+func (v *VulkanBackend) ActiveBlockCount() int {
+	v.stateMu.RLock()
+	defer v.stateMu.RUnlock()
+	return v.blockCount
 }
 
 func (v *VulkanBackend) SetSampler(temp float64, topP float64) {
@@ -239,8 +258,6 @@ func (v *VulkanBackend) LoadModel(path string) error {
 
 	v.unloadLocked()
 
-	// The context (working memory) is allocated on top of the weights. When the
-	// two don't fit on the card, try a smaller context before falling back to CPU.
 	want := v.nCtxSize
 	if want == 0 {
 		want = 8192
@@ -251,12 +268,47 @@ func (v *VulkanBackend) LoadModel(path string) error {
 			tries = append(tries, smaller)
 		}
 	}
-	err = v.tryLoadLocked(resolved, v.nGPULayers, tries)
-	if errors.Is(err, ErrGPUOOM) {
-		log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
-		err = v.tryLoadLocked(resolved, 0, []uint32{want})
+
+	bc, _ := GGUFBlockCount(resolved)
+	v.blockCount = bc
+
+	startLayers := v.nGPULayers
+	err = v.tryLoadLocked(resolved, startLayers, tries)
+	if err == nil {
+		return nil
 	}
-	return err
+	if !errors.Is(err, ErrGPUOOM) || v.gpuLayersFixed || startLayers == 0 {
+		if errors.Is(err, ErrGPUOOM) && !v.gpuLayersFixed {
+			log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
+			return v.tryLoadLocked(resolved, 0, []uint32{want})
+		}
+		return err
+	}
+
+	if bc <= 0 {
+		log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
+		return v.tryLoadLocked(resolved, 0, []uint32{want})
+	}
+
+	for _, pct := range []float64{0.75, 0.5, 0.25} {
+		layers := int(float64(bc) * pct)
+		if layers < 1 {
+			continue
+		}
+		if layers >= bc {
+			layers = bc - 1
+		}
+		log.Printf("engine: trying %d of %d layers on the graphics card, the rest on the processor", layers, bc)
+		tryErr := v.tryLoadLocked(resolved, layers, tries)
+		if tryErr == nil {
+			return nil
+		}
+		if !errors.Is(tryErr, ErrGPUOOM) {
+			return tryErr
+		}
+	}
+	log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
+	return v.tryLoadLocked(resolved, 0, []uint32{want})
 }
 
 // tryLoadLocked loads the weights once, then tries each context size in turn
@@ -274,7 +326,7 @@ func (v *VulkanBackend) tryLoadLocked(path string, nLayers int, ctxTries []uint3
 	runtime.KeepAlive(paramsBuf)
 
 	if model == 0 {
-		return fmt.Errorf("llama_load_model_from_file returned NULL for %q — check model path and VRAM", path)
+		return fmt.Errorf("this model file could not be opened — it may be corrupt or the wrong format for this build")
 	}
 	log.Printf("engine: model loaded OK (ptr=%x)", model)
 
@@ -296,11 +348,10 @@ func (v *VulkanBackend) tryLoadLocked(path string, nLayers int, ctxTries []uint3
 
 	if ctx == 0 {
 		v.lib.FreeModel(model)
-		// nLayers -1 means "all layers on the GPU", so anything but 0 used the card.
 		if nLayers != 0 {
-			return ErrGPUOOM
+			return fmt.Errorf("graphics memory ran out while loading this model — try a smaller quant or fewer layers")
 		}
-		return errors.New("janus/engine: llama_new_context_with_model returned NULL even on CPU (nGPULayers=0)")
+		return fmt.Errorf("this model did not pass the start-up check — try another file or a smaller quant")
 	}
 	log.Printf("engine: context created OK (ptr=%x)", ctx)
 

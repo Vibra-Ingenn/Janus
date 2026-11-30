@@ -19,7 +19,16 @@ Free and open source (MIT).
 
 ---
 
-## What's new
+## What's new in 0.3.0
+
+- **Graphics memory shown per card.** With two or more graphics cards, the top bar shows "2 GPUs · used / total", and **My Models**
+  shows each card's own use (hover for the full names). Both cards are counted when Janus checks what fits.
+- **Discover works again:** the recommended-models list ships inside Janus, so its buttons no longer fail.
+- **"Best for this PC" picks a sensible file** instead of a very small Q2 one.
+- **The update bar fits the window,** and Janus no longer offers an older version as an "update".
+- **The top-left corner of the console is fixed.**
+
+## What Janus does
 
 - **The console.** A control panel, not a chatbot. Five screens:
   - **My Models:** every model file on your PC, its size, and whether it fits your graphics card. Load and unload with one click.
@@ -29,7 +38,11 @@ Free and open source (MIT).
   - **Settings:** every setting Janus has, saved from the page. No `.env` editing.
 - **Finds the models you already have:** Janus's own `models\` folder, LM Studio, Ollama, the Hugging Face cache, and the rest of your drives (it scans once on first start). Add any other folder from the page.
 - **Picks for you.** On first start it loads the biggest model that fits your graphics card (or your RAM, without one).
-- **Fits big models on your card.** If a model and its working memory don't fit together, Janus uses a smaller working memory instead of failing, and falls back to the processor only as a last resort.
+- **Fits big models on your card (split GPU + CPU).** If a model and its working memory don't fit wholly on your graphics card, Janus splits layers between your GPU and system RAM/CPU instead of falling back to CPU-only, steps down working memory cleanly, and remembers your per-model profile.
+- **Multi-GPU VRAM detection.** Sums available memory across multiple graphics cards when checking what fits.
+- **Real measured speed.** Measures each model's real tokens/sec on load and displays it on **My Models** — matching `llama.cpp` `b12098` (62.16 tok/s vs 59.68 ± 3.15 tok/s on `llama-bench`; see [`docs/SPEED.md`](docs/SPEED.md)).
+- **"What do you want to do?" task picker in Discover.** Pick a job (chat, coding, reasoning, and more) to see recommended models checked live against your hardware.
+- **One-click error fixes.** Common startup and loading errors include a direct fix action in the console.
 - **Thinking models just work.** The thinking of Qwen 3.x, DeepSeek-R1, Gemma 4 and gpt-oss goes in a separate `reasoning_content` field, so your app gets a clean answer.
 - **Local and cloud behind one address.** Model names like `openrouter/…`, `gemini/…` or `claude-…` go to those services with your own key; a fallback list takes over when one fails. "Use only this PC" switches all cloud models off.
 - **Double-click start.** The browser opens by itself. Double-click again while it's running and it just opens the page.
@@ -50,6 +63,10 @@ To stop Janus, close its window. Closing the browser tab keeps it running for yo
 
 <p align="center">
   <img src="docs/screenshots/console-test.png" alt="Janus console: Test screen with a reply from the loaded model" width="900">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/console-server.png" alt="Janus console: Server screen with API address, client snippets, and network settings" width="900">
 </p>
 
 ## Connect your app
@@ -103,6 +120,10 @@ Streaming works too: add `"stream": true` (or `stream=True` in Python).
 
 ## Settings without the console
 
+<p align="center">
+  <img src="docs/screenshots/console-settings.png" alt="Janus console: Settings screen for GPU layers, memory budget, context length, and chat template" width="900">
+</p>
+
 Everything in **Settings** can also be set as an environment variable or in a `.env` file next to `janus.exe`.
 The most used:
 
@@ -138,7 +159,8 @@ cd Janus
 ./build.sh
 ./dist/janus
 ```
-- `build.sh` pins llama.cpp **b11146** (the struct layouts in the bridge match that tag); `./build.sh --version bNNNN` tries another, `--skip-download` reuses `lib/linux/`.
+- `build.sh` downloads the newest llama.cpp release by default; `./build.sh --version bNNNN` pins a specific one, `--skip-download` reuses `lib/linux/`.
+  The Windows build (`build.ps1`) pins **b12098**, the version Janus is tested and measured with.
 - The `.so` files sit next to the binary and find each other through `RUNPATH=$ORIGIN`; no `LD_LIBRARY_PATH` needed.
 - Supported: linux/amd64. macOS and arm64 are untested.
 
@@ -162,6 +184,7 @@ Janus runs fine on its own. It's also one of a set of free tools that find each 
 
 - **[Terminus](https://github.com/Vibra-Ingenn/Terminus):** turns messy PDFs and receipts into clean data.
 - **[Vox Vena](https://github.com/Vibra-Ingenn/VoxVena):** rewrites AI-sounding text so it reads like a person wrote it.
+- **[VoxStilus](https://github.com/Vibra-Ingenn/VoxStilus):** local hold-to-talk voice keyboard for Windows and Linux.
 - **[Vibe Engine](https://adeptuscamini.com):** the paid tool that runs them all: an AI writes a job down once, and it runs the same way every time on your PC.
 
 ---
