@@ -1,4 +1,0 @@
-Pinned llama.cpp release tag: b13024 (2026-12-05).
-Source: official release asset llama-b13024-bin-ubuntu-vulkan-x64.tar.gz, installed 2026-12-05.
-Ships libllama.so.1 -> libllama.so.1.1.1; libggml.so.1 -> libggml.so.1.2.0; libggml-base.so.1 -> libggml-base.so.1.2.0.
-Linux bridge: b13024 C API (same names as b12973); model params 80 B, context params 176 B, batch 56 B (measured).
