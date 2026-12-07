@@ -12,7 +12,7 @@ import (
 func TestDecideInklingOfficial(t *testing.T) {
 	src := filepath.Join("..", "..", "models", "Inkling-2-Mini-UD-Q4_K_XL.gguf")
 	if _, err := os.Stat(src); err != nil {
-		t.Skip("Paul's Inkling model not present")
+		t.Skip("optional Inkling fixture not present under models/")
 	}
 	dec, err := Decide(src, true)
 	if err != nil {

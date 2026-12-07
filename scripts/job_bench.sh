@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Job benchmark: Vibe recipes vs llama-server (defaults) vs Janus.
-# Card: TASK_CARD_2026-11-09_janus_job_speed.md Part 1.
 set -euo pipefail
 
-ROOT="$HOME/Dev"
-JANUS_REPO="$ROOT/janus"
+ROOT="${JANUS_BENCH_ROOT:-$HOME/Dev}"
+JANUS_REPO="${JANUS_BENCH_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VIBRA="/tmp/vibra_bench_test"
 (cd "$ROOT/Vibra-Ingenn" && GOWORK=off go build -o "$VIBRA" ./cmd/vibra)
 
@@ -15,10 +14,10 @@ LLAMA_DIR="$ROOT/_test/llamacpp_b12098_linux/llama-b12098"
 LLAMA_SERVER="$LLAMA_DIR/llama-server"
 JANUS_BIN="${JANUS_BENCH_BIN:-/tmp/janus_job_bench}"
 MANIFEST="$ROOT/_test/job_bench/manifest.tsv"
-HISTORY="$JANUS_REPO/docs/job_bench_history.csv"
+HISTORY="${JANUS_BENCH_HISTORY:-/tmp/janus_job_bench_history.csv}"
 RUNS="${JANUS_BENCH_RUNS:-3}"
 DATE="$(date -u +%Y-%m-%d)"
-CARD="TASK_CARD_2026-11-09 rows 26-30"
+BENCH_NOTE="${JANUS_BENCH_NOTE:-janus job bench}"
 
 mkdir -p "$(dirname "$HISTORY")"
 if [[ ! -f "$HISTORY" ]]; then
@@ -156,7 +155,7 @@ scratch_janus
 echo "# Job bench — $DATE"
 echo "Model: $MODEL"
 echo "Janus cwd (empty data): $JANUS_SCRATCH"
-echo "Card: $CARD"
+echo "Note: $BENCH_NOTE"
 echo ""
 printf "%-16s %-10s %-10s %-10s %-10s %-8s %-8s\n" "recipe" "llama_s" "janus_s" "llama_1w" "janus_1w" "calls" "ok"
 
@@ -237,8 +236,8 @@ while IFS=$'\t' read -r name recipe_path inputs_json correct_if; do
   if [[ "$name" == "two_models" ]]; then calls=2; fi
   if [[ "$name" == "summarise" || "$name" == "code_review" || "$name" == "letter" ]]; then calls=1; fi
   printf "%-16s %-10s %-10s %-10s %-10s %-8s %-8s\n" "$name" "$lm" "$jm" "$lf" "$jf" "$calls" "$correct"
-  echo "$DATE,bench,$name,llama.cpp,$lm,$lf,${calls},${correct},$CARD" >>"$HISTORY"
-  echo "$DATE,bench,$name,janus,$jm,$jf,${calls},${correct},$CARD" >>"$HISTORY"
+  echo "$DATE,bench,$name,llama.cpp,$lm,$lf,${calls},${correct},$BENCH_NOTE" >>"$HISTORY"
+  echo "$DATE,bench,$name,janus,$jm,$jf,${calls},${correct},$BENCH_NOTE" >>"$HISTORY"
 done <"$MANIFEST"
 
 echo ""

@@ -1,6 +1,6 @@
 # Job benchmark (Vibe recipes vs llama-server vs Janus)
 
-Card: job-speed benchmark notes (local dev).
+Contributor script comparing recipe runtimes on a local bench setup.
 
 ## Run
 
@@ -18,7 +18,7 @@ Defaults (override with env vars in the script):
 
 Each recipe in your local `manifest.tsv` runs **3** times per server; the script prints the median total seconds.
 
-History appends to `docs/job_bench_history.csv` (never overwrites old lines).
+Set `HISTORY` in `scripts/job_bench.sh` if you want a local CSV log (not shipped with Janus).
 
 ## Recipes
 

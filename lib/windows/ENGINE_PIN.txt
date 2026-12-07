@@ -1,4 +1,4 @@
 Pinned llama.cpp release tag: b13024 (build.ps1 downloads it by default).
-UNTESTED on Windows — Paul tests on Windows after merge.
+Windows binaries for this pin are refreshed from the official llama.cpp release zip when cutting a release.
 Prior pin b12098 was tested 2026-11-04 on 12 GB VRAM (Llama 3.1 8B, Qwythos 9B, OmniCoder 9B, Gemma 4 12B/26B).
 Use the Windows release zip llama-b13024-bin-win-vulkan-x64.zip when refreshing lib\windows\.

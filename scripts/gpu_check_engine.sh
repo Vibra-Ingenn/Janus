@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# GPU engine check for the judge (RTX 3060 = Vulkan device 1 / CUDA device 1).
+# GPU engine check: load models and run short prompts (set CUDA/GGML device indices for your test machine).
 # Loads each custom model, runs three short prompts, prints tok/s beside docs/speed_history.csv.
 # Usage:
 #   scripts/gpu_check_engine.sh
@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODELS_ROOT="${JANUS_MODELS:-$HOME/Dev/janus/models}"
+MODELS_ROOT="${JANUS_MODELS:-$ROOT/models}"
 DEFAULTS=(
 	"$MODELS_ROOT/custom/Vibra-Llama-3B-Instruct-V3-Q4_K_M.gguf"
 	"$MODELS_ROOT/custom/Vibra-Llama-PRO-8B-Q8_0.gguf"
@@ -20,9 +20,9 @@ else
 	MODELS=("${DEFAULTS[@]}")
 fi
 
-# Paul's RTX 3060 is CUDA device 1 and Vulkan device 2 in ggml logs on this box.
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1}"
-export GGML_VK_VISIBLE_DEVICES="${GGML_VK_VISIBLE_DEVICES:-2}"
+# Default device indices match a dual-GPU test box; override when yours differs.
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+export GGML_VK_VISIBLE_DEVICES="${GGML_VK_VISIBLE_DEVICES:-0}"
 export LD_LIBRARY_PATH="$ROOT/lib/linux${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 BIN="$ROOT/dist/janus-gpu-check"
