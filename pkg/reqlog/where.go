@@ -10,6 +10,7 @@ type metaHolder struct {
 	where  string
 	model  string
 	tokens string
+	speed  string
 }
 
 type ctxKey struct{}
@@ -51,12 +52,21 @@ func SetTokens(ctx context.Context, tokens string) {
 	}
 }
 
-func readMeta(ctx context.Context) (where, model, tokens string) {
+// SetSpeed sets model throughput for this request (overrides wall-clock duration in the log).
+func SetSpeed(ctx context.Context, speed string) {
+	if h := metaFrom(ctx); h != nil && speed != "" {
+		h.mu.Lock()
+		h.speed = speed
+		h.mu.Unlock()
+	}
+}
+
+func readMeta(ctx context.Context) (where, model, tokens, speed string) {
 	h := metaFrom(ctx)
 	if h == nil {
-		return "", "", ""
+		return "", "", "", ""
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.where, h.model, h.tokens
+	return h.where, h.model, h.tokens, h.speed
 }

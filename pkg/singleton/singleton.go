@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -105,13 +106,23 @@ func siblingPIDs(self int) []int {
 		return out
 	}
 	// POSIX: pgrep by name, excluding self.
-	b, err := exec.Command("pgrep", "-x", "janus").Output()
-	if err != nil {
-		return out
+	names := []string{"janus", "janus-engine"}
+	if len(os.Args) > 0 {
+		if base := filepath.Base(os.Args[0]); base != "" && base != "janus" && base != "janus-engine" {
+			names = append(names, base)
+		}
 	}
-	for _, line := range strings.Fields(string(b)) {
-		if pid, err := strconv.Atoi(line); err == nil && pid != self {
-			out = append(out, pid)
+	seen := map[int]bool{self: true}
+	for _, name := range names {
+		b, err := exec.Command("pgrep", "-x", name).Output()
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Fields(string(b)) {
+			if pid, err := strconv.Atoi(line); err == nil && !seen[pid] {
+				seen[pid] = true
+				out = append(out, pid)
+			}
 		}
 	}
 	return out

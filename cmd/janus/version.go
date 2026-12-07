@@ -13,7 +13,7 @@ import (
 
 // AppVersion is the current release. Bump this on every release so deployed
 // instances can detect that an update is available.
-const AppVersion = "0.3.0"
+const AppVersion = "0.4.0"
 
 const defaultUpdateRepo = "Vibra-Ingenn/Janus"
 

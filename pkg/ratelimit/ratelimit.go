@@ -5,6 +5,7 @@ package ratelimit
 import (
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -77,19 +78,18 @@ func (l *Limiter) Middleware(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func clientIP(r *http.Request) string {
-	// Check X-Forwarded-For first (trusted proxy)
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// May be comma-separated; take the first
-		if idx := len(xff); idx > 0 {
-			if h, _, err := net.SplitHostPort(xff); err == nil {
-				return h
-			}
-			return xff
-		}
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	// X-Forwarded-For is only believed when the direct caller is on this PC
+	// (a local proxy). Anyone else could fake it to dodge the limit.
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
+				return first
+			}
+		}
 	}
 	return host
 }

@@ -10,6 +10,7 @@ import (
 	"janus/pkg/reqlog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -53,9 +54,34 @@ func (o oai_chat_request) thinking_enabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("JANUS_THINK")), "false")
 }
 
+// effectiveLocalMaxTokens avoids empty content when thinking models use most of a tiny cap.
+// Omitted max_tokens (0) gets a higher budget only while thinking is on.
+func effectiveLocalMaxTokens(prov engine.Provider, req oai_chat_request) int {
+	if req.MaxTokens > 0 {
+		return req.MaxTokens
+	}
+	if !req.thinking_enabled() {
+		return 0
+	}
+	tm, ok := prov.(thinking_model)
+	if !ok || !tm.IsThinkingModel() {
+		return 0
+	}
+	if s := strings.TrimSpace(os.Getenv("JANUS_THINKING_MAX_TOKENS")); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 512
+}
+
 // thinking_model is implemented by local backends whose model uses <think> blocks.
 type thinking_model interface {
 	IsThinkingModel() bool
+}
+
+type gemma4_prompt_model interface {
+	UsesGemma4Format() bool
 }
 
 // info_generator is implemented by local backends that report usage and
@@ -140,6 +166,7 @@ type oai_model_entry struct {
 	Object  string `json:"object"`
 	Created int64  `json:"created"`
 	OwnedBy string `json:"owned_by"`
+	Loaded  bool   `json:"loaded,omitempty"`
 }
 
 type oai_models_response struct {
@@ -161,16 +188,7 @@ func (r *router) handle_v1_models(w http.ResponseWriter, req *http.Request) {
 	}
 
 	now := time.Now().Unix()
-	entries := list_configured_models()
-	if len(entries) > 0 {
-		write_json(w, http.StatusOK, oai_models_response{
-			Object: "list",
-			Data:   entries,
-		})
-		return
-	}
-
-	entries = []oai_model_entry{}
+	entries := []oai_model_entry{}
 
 	if r.provider != nil {
 		backend := strings.TrimSpace(os.Getenv("INFERENCE_BACKEND"))
@@ -186,27 +204,34 @@ func (r *router) handle_v1_models(w http.ResponseWriter, req *http.Request) {
 				OwnedBy: "openrouter",
 			})
 		} else {
-			r.mu.RLock()
-			modelPath := r.defaultModel
-			r.mu.RUnlock()
-			id := "local"
-			if modelPath != "" {
-				// Use filename without extension as the model ID.
-				parts := strings.Split(strings.ReplaceAll(modelPath, "\\", "/"), "/")
-				name := parts[len(parts)-1]
-				if dot := strings.LastIndex(name, "."); dot > 0 {
-					name = name[:dot]
+			entries = append(entries, r.listLocalOpenAIModels(now)...)
+			if cloud := list_configured_models(); len(entries) == 0 {
+				entries = cloud
+			} else if len(cloud) > 0 {
+				seen := map[string]bool{}
+				for _, e := range entries {
+					seen[strings.ToLower(e.ID)] = true
 				}
-				id = name
+				for _, e := range cloud {
+					if !seen[strings.ToLower(e.ID)] {
+						entries = append(entries, e)
+					}
+				}
 			}
-			entries = append(entries, oai_model_entry{
-				ID:      id,
-				Object:  "model",
-				Created: now,
-				OwnedBy: "janus-local",
-			})
 		}
-	} else {
+	} else if cloud := list_configured_models(); len(cloud) > 0 {
+		entries = cloud
+	}
+
+	if len(entries) > 0 {
+		write_json(w, http.StatusOK, oai_models_response{
+			Object: "list",
+			Data:   entries,
+		})
+		return
+	}
+
+	if r.provider == nil {
 		modelName := strings.TrimSpace(os.Getenv("OLLAMA_MODEL"))
 		if modelName == "" {
 			modelName = "ollama"
@@ -271,12 +296,21 @@ func (r *router) handle_v1_chat_completions(w http.ResponseWriter, req *http.Req
 	}
 
 	if r.provider != nil {
-		reqlog.SetWhere(req.Context(), "This PC")
-		r.completions_local(w, req, oai_req, reqID, created, modelName)
-	} else {
-		sessionID := strings.TrimSpace(req.Header.Get("X-Session-ID"))
-		r.completions_ollama(w, req, oai_req, reqID, created, modelName, sessionID)
+		if amp, ok := r.provider.(interface{ ActiveModelLoaded() bool }); ok && amp.ActiveModelLoaded() {
+			reqlog.SetWhere(req.Context(), "This PC")
+			r.logRequestModel(req.Context(), modelName)
+			r.completions_local(w, req, oai_req, reqID, created, modelName)
+			return
+		}
 	}
+	ollamaURL := strings.TrimSpace(os.Getenv("OLLAMA_BASE_URL"))
+	useLocal := modelName == "" || modelName == "local" || modelName == "ollama" || modelName == "ollama-default"
+	if ollamaURL == "" || useLocal {
+		writeNoModelLoaded(w)
+		return
+	}
+	sessionID := strings.TrimSpace(req.Header.Get("X-Session-ID"))
+	r.completions_ollama(w, req, oai_req, reqID, created, modelName, sessionID)
 }
 
 // completions_local routes a chat completions request through the resident local engine.
@@ -289,10 +323,17 @@ func (r *router) completions_local(
 	created int64,
 	modelName string,
 ) {
+	if r.provider != nil {
+		if amp, ok := r.provider.(interface{ ActiveModelLoaded() bool }); ok && !amp.ActiveModelLoaded() {
+			writeNoModelLoaded(w)
+			return
+		}
+	}
 	if err := r.ensureLocalModelForChat(modelName, req.Header.Get("X-Janus-Task")); err != nil {
-		write_json(w, http.StatusInternalServerError, map[string]any{"error": "model load: " + err.Error()})
+		writeLocalModelLoadError(w, err)
 		return
 	}
+	responseModel := r.chatResponseModelID(modelName)
 
 	sp := oai_req.sampler_params()
 
@@ -313,17 +354,10 @@ func (r *router) completions_local(
 		sp.Grammar = grammar
 	}
 
-	// Inject role system prompt if no system message is already present.
-	if r.prompts != nil {
+	// Default system prompt only for Janus console Test (not external API clients).
+	if injectJanusDefaultSystemPrompt(req, oai_req.Messages) && r.prompts != nil {
 		banner := r.prompts.ForRole("default")
-		hasSystem := false
-		for _, m := range oai_req.Messages {
-			if m.Role == "system" {
-				hasSystem = true
-				break
-			}
-		}
-		if !hasSystem && banner != "" {
+		if banner != "" {
 			oai_req.Messages = append([]oai_message{{Role: "system", Content: banner}}, oai_req.Messages...)
 		}
 	}
@@ -334,17 +368,32 @@ func (r *router) completions_local(
 	// directly (the same mechanism as Qwen's enable_thinking=false).
 	if !oai_req.thinking_enabled() {
 		if tm, ok := r.provider.(thinking_model); ok && tm.IsThinkingModel() {
-			prompt += think_open + "\n\n" + think_close + "\n\n"
+			if g4, ok := r.provider.(gemma4_prompt_model); ok && g4.UsesGemma4Format() {
+				prompt = engine.AppendGemmaThinkingDisabled(prompt)
+			} else {
+				prompt += think_open + "\n\n" + think_close + "\n\n"
+			}
 		}
 	}
 
+	client := strings.TrimSpace(req.Header.Get("X-Client-Name"))
+	if client == "" {
+		client = strings.TrimSpace(req.Header.Get("User-Agent"))
+	}
+	if len(client) > 48 {
+		client = client[:48]
+	}
+	engine.LiveSetGenClient(client)
+
+	maxTok := effectiveLocalMaxTokens(r.provider, oai_req)
+
 	if oai_req.Stream {
-		r.completions_local_stream_with_provider(w, req, r.provider, prompt, reqID, created, modelName, oai_req.MaxTokens, sp)
+		r.completions_local_stream_with_provider(w, req, r.provider, prompt, reqID, created, responseModel, maxTok, sp)
 		return
 	}
 
 	info := &engine.GenInfo{FinishReason: "stop"}
-	stream, err := start_local_generation(req.Context(), r.provider, prompt, oai_req.MaxTokens, sp, info)
+	stream, err := start_local_generation(req.Context(), r.provider, prompt, maxTok, sp, info)
 	if err != nil {
 		write_json(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -353,6 +402,7 @@ func (r *router) completions_local(
 	for piece := range stream {
 		sb.WriteString(piece)
 	}
+	recordLocalGenUsage(req.Context(), info)
 	if ge, ok := r.provider.(gen_err_reporter); ok {
 		if err := ge.LastGenErr(); err != nil {
 			status := http.StatusInternalServerError
@@ -372,7 +422,7 @@ func (r *router) completions_local(
 		ID:      reqID,
 		Object:  "chat.completion",
 		Created: created,
-		Model:   modelName,
+		Model:   responseModel,
 		Choices: []oai_choice{{
 			Index:        0,
 			Message:      oai_message{Role: "assistant", Content: content, ReasoningContent: reasoning},
@@ -384,6 +434,20 @@ func (r *router) completions_local(
 			TotalTokens:      info.PromptTokens + info.CompletionTokens,
 		},
 	})
+}
+
+func recordLocalGenUsage(ctx context.Context, info *engine.GenInfo) {
+	if info == nil || (info.PromptTokens == 0 && info.CompletionTokens == 0) {
+		return
+	}
+	reqlog.SetTokens(ctx, fmt.Sprintf("%d in / %d out", info.PromptTokens, info.CompletionTokens))
+	promptTPS, decodeTPS := engine.LastGenSpeeds()
+	switch {
+	case info.CompletionTokens > 0 && decodeTPS > 0:
+		reqlog.SetSpeed(ctx, fmt.Sprintf("%.1f tok/s", decodeTPS))
+	case info.PromptTokens > 0 && promptTPS > 0:
+		reqlog.SetSpeed(ctx, fmt.Sprintf("%.1f tok/s (prompt)", promptTPS))
+	}
 }
 
 // start_local_generation tokenizes prompt and starts generation with the
@@ -460,6 +524,7 @@ func (r *router) completions_local_stream_with_provider(
 	}
 	fr, fc := splitter.Flush()
 	send(engine.StripStopSequences(fr), engine.StripStopSequences(fc))
+	recordLocalGenUsage(req.Context(), info)
 
 	stop := info.FinishReason
 	finalChunk := oai_stream_chunk{
@@ -650,6 +715,21 @@ func (r *router) completions_ollama(
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+// injectJanusDefaultSystemPrompt is true only for the console Test tab, which
+// sends X-Client-Name: Janus Test. External callers that bring their own
+// messages (even without a system role) must not get the built-in instructions.
+func injectJanusDefaultSystemPrompt(req *http.Request, msgs []oai_message) bool {
+	if req == nil || len(msgs) == 0 {
+		return false
+	}
+	for _, m := range msgs {
+		if m.Role == "system" {
+			return false
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(req.Header.Get("X-Client-Name")), "Janus Test")
+}
 
 // split_messages extracts system and user content from a message list,
 // dropping assistant turns. Only used for the single-turn llama2/alpaca

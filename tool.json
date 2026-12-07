@@ -3,7 +3,7 @@
   "id": "janus",
   "name": "Janus",
   "kind": "service",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "summary": "Local model host and OpenAI-compatible API on your PC.",
   "maker": "Adeptus Camini",
   "license": "MIT",

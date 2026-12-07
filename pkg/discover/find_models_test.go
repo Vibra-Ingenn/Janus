@@ -3,6 +3,7 @@ package discover
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -90,6 +91,23 @@ func TestLinkAndTargetCountOnce(t *testing.T) {
 
 	if got := ScanLocalGGUF(); len(got) != 1 {
 		t.Fatalf("want 1 model (link + target, broken link skipped), got %+v", got)
+	}
+}
+
+func TestScanSkipsTrashFolder(t *testing.T) {
+	root := t.TempDir()
+	trash := filepath.Join(root, "cache", ".local", "share", "Trash", "files")
+	writeModel(t, filepath.Join(trash, "trashed-model.gguf"), minModelBytes+1)
+	writeModel(t, filepath.Join(root, "cache", "good", "keep.gguf"), minModelBytes+1)
+	byPath := map[string]LocalModel{}
+	scanDirForGGUF(filepath.Join(root, "cache"), byPath)
+	if len(byPath) != 1 {
+		t.Fatalf("want 1 model (trash skipped), got %+v", byPath)
+	}
+	for _, m := range byPath {
+		if strings.Contains(strings.ToLower(m.Path), "/.local/share/trash/") {
+			t.Fatalf("trash path listed: %+v", m)
+		}
 	}
 }
 

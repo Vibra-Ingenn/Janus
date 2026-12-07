@@ -19,6 +19,10 @@ import (
 // which Janus never approves, so web pages can't shut Janus down.
 const TakeoverHeader = "X-Janus-Takeover"
 
+// OnShutdown is an optional hook set by cmd/janus so /instance/shutdown drains HTTP
+// connections and unloads the engine cleanly instead of calling raw os.Exit.
+var OnShutdown func()
+
 var startedAt = time.Now()
 
 // Instance describes this running Janus.
@@ -62,17 +66,48 @@ func HandleShutdown(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"ok":true}`))
 	go func() {
 		time.Sleep(200 * time.Millisecond)
+		if OnShutdown != nil {
+			OnShutdown()
+			return
+		}
 		os.Exit(0)
 	}()
 }
 
 // sameJanusFile is true for this exe, or the "janus.old.exe" build.ps1 moved it to during a rebuild.
+// Slashes are normalised so a Windows path still matches when the test runs on Linux.
+// Linux's " (deleted)" suffix (when a binary is swapped while running) is also stripped.
 func sameJanusFile(other, me string) bool {
-	other = filepath.Clean(other)
+	other = slashClean(strings.TrimSuffix(other, " (deleted)"))
+	me = slashClean(strings.TrimSuffix(me, " (deleted)"))
 	if strings.EqualFold(other, me) {
 		return true
 	}
-	return strings.EqualFold(filepath.Dir(other), filepath.Dir(me)) && strings.EqualFold(filepath.Base(other), "janus.old.exe")
+	return strings.EqualFold(slashDir(other), slashDir(me)) && strings.EqualFold(slashBase(other), "janus.old.exe")
+}
+
+func slashClean(p string) string {
+	p = strings.ReplaceAll(p, `\`, `/`)
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
+	}
+	return strings.TrimRight(p, "/")
+}
+
+func slashDir(p string) string {
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return ""
+	}
+	return p[:i]
+}
+
+func slashBase(p string) string {
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return p
+	}
+	return p[i+1:]
 }
 
 // ReplaceIfStale asks the Janus at baseURL to shut down when it was started from this same exe file

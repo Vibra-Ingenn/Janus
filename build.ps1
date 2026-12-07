@@ -8,7 +8,7 @@
 #   .\build.ps1 -SkipDownload      # use DLLs already in lib\windows\
 
 param(
-    [string]$LlamaVersion = "b12098",
+    [string]$LlamaVersion = "b13024",
     [switch]$SkipDownload
 )
 
@@ -44,7 +44,7 @@ function Get-LatestLlamaRelease {
 
 if (-not $SkipDownload) {
     if ($LlamaVersion -eq "") {
-        $LlamaVersion = "b12098"
+        $LlamaVersion = "b13024"
     }
     Write-Host "Using llama.cpp $LlamaVersion (pinned release tag)"
 }

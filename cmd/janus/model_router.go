@@ -9,10 +9,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"janus/pkg/discover"
 	"janus/pkg/engine"
 	"janus/pkg/reqlog"
 	"janus/pkg/routerconfig"
@@ -126,7 +128,11 @@ func parse_model_route(model_name string, task_header string) model_route {
 		}
 		return model_route{kind: "gemini", model: model, backend_id: lower}
 	default:
-		return model_route{kind: "local", model: model_name}
+		localPath := ""
+		if p, ok := discover.LookupLocalGGUFPath(model_name); ok {
+			localPath = p
+		}
+		return model_route{kind: "local", model: model_name, local_path: localPath}
 	}
 }
 
@@ -208,32 +214,33 @@ func (r *router) route_by_model(
 	switch route.kind {
 	case "openrouter":
 		reqlog.SetWhere(req.Context(), "OpenRouter")
+		r.logRequestModel(req.Context(), route.model)
 		r.completions_openrouter(w, req, oai_req, req_id, created, route.model, route.backend_id)
 		return true
 	case "gemini":
 		reqlog.SetWhere(req.Context(), "Gemini")
+		r.logRequestModel(req.Context(), route.model)
 		r.completions_gemini(w, req, oai_req, req_id, created, route.model, route.backend_id)
 		return true
 	case "anthropic":
 		reqlog.SetWhere(req.Context(), "Claude")
+		r.logRequestModel(req.Context(), route.model)
 		r.completions_anthropic(w, req, oai_req, req_id, created, route.model, route.backend_id)
 		return true
 	case "local":
 		if route.local_path != "" {
-			if _, err := r.hotSwapLocalModel(route.local_path, modelSwapOptions{Label: route.backend_id}); err != nil {
+			label := strings.TrimSuffix(filepath.Base(route.local_path), ".gguf")
+			if route.backend_id != "" {
+				label = route.backend_id
+			}
+			if _, err := r.hotSwapLocalModel(route.local_path, modelSwapOptions{Label: label}); err != nil {
 				writeLocalModelLoadError(w, err)
 				return true
 			}
 		}
-		label := route.model
-		if route.backend_id != "" {
-			label = route.backend_id
-		}
-		if label == "" {
-			label = "local"
-		}
 		reqlog.SetWhere(req.Context(), "This PC")
-		r.completions_local(w, req, oai_req, req_id, created, label)
+		r.logRequestModel(req.Context(), route.model)
+		r.completions_local(w, req, oai_req, req_id, created, route.model)
 		return true
 	default:
 		return false
@@ -258,7 +265,7 @@ func (r *router) completions_anthropic(
 		if r.try_fallback(w, req, oai_req, req_id, created, backend_id, "ANTHROPIC_API_KEY not set") {
 			return
 		}
-		write_json(w, http.StatusBadGateway, map[string]any{"error": "anthropic: ANTHROPIC_API_KEY not set in Janus .env"})
+		writeCloudKeyMissing(w, "Claude")
 		return
 	}
 
@@ -329,7 +336,7 @@ func (r *router) completions_openrouter(
 		if r.try_fallback(w, req, oai_req, req_id, created, backend_id, "OPENROUTER_API_KEY not set") {
 			return
 		}
-		write_json(w, http.StatusBadGateway, map[string]any{"error": "openrouter: OPENROUTER_API_KEY not set"})
+		writeCloudKeyMissing(w, "OpenRouter")
 		return
 	}
 
@@ -386,6 +393,10 @@ func (r *router) completions_openrouter(
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		err_msg := fmt.Sprintf("openrouter HTTP %d: %s", resp.StatusCode, truncate(string(raw), 300))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			writeCloudKeyRejected(w, "OpenRouter")
+			return
+		}
 		if r.try_fallback(w, req, oai_req, req_id, created, backend_id, err_msg) {
 			return
 		}
@@ -441,7 +452,7 @@ func (r *router) completions_gemini(
 		if r.try_fallback(w, req, oai_req, req_id, created, backend_id, "GEMINI_API_KEY not set") {
 			return
 		}
-		write_json(w, http.StatusBadGateway, map[string]any{"error": "gemini: GEMINI_API_KEY not set"})
+		writeCloudKeyMissing(w, "Gemini")
 		return
 	}
 

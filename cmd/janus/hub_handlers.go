@@ -28,11 +28,18 @@ func hub_blocked(w http.ResponseWriter) bool {
 	return false
 }
 
-func hub_models_dir() string {
+func defaultHubModelsDir() string {
 	if root := singleton.InstallRoot(); root != "" {
 		return filepath.Join(root, "models")
 	}
 	return "models"
+}
+
+func hub_models_dir() string {
+	if d := strings.TrimSpace(os.Getenv("JANUS_HF_DOWNLOAD_DIR")); d != "" {
+		return d
+	}
+	return defaultHubModelsDir()
 }
 
 // GET /models/search?q=&sort=downloads|newest|likes
@@ -131,10 +138,29 @@ func (r *router) handle_models_downloads(w http.ResponseWriter, req *http.Reques
 		switch body.Action {
 		case "pause":
 			ok = hubDownloads.Pause(body.ID)
+			if !ok {
+				write_json(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Nothing to pause — that download is not running."})
+				return
+			}
 		case "cancel":
 			ok = hubDownloads.Cancel(body.ID)
+			if !ok {
+				write_json(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Nothing to cancel — that download is not running or paused."})
+				return
+			}
+		case "resume":
+			job, err := hubDownloads.Resume(body.ID)
+			if err != nil {
+				write_json(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			write_json(w, http.StatusOK, map[string]any{"ok": true, "id": job.ID})
+			return
+		default:
+			write_json(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unknown action " + body.Action})
+			return
 		}
-		write_json(w, http.StatusOK, map[string]any{"ok": ok})
+		write_json(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		write_json(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 	}

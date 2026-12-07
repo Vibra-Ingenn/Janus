@@ -12,6 +12,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
+	"reflect"
+	"runtime"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -109,6 +111,13 @@ type LlamaLib struct {
 	// Takes llama_memory* (from GetMemory), and a bool (clear data).
 	MemoryClear func(memory uintptr, clearData uint8)
 
+	// MemorySeqRm removes tokens in sequence seqId from positions [p0, p1).
+	// First argument is llama_memory_t from GetMemory. p1 < 0 means through end.
+	MemorySeqRm func(memory uintptr, seqID int32, p0 int32, p1 int32) bool
+
+	// MemorySeqPosMax returns the maximum position stored for seqId (or -1).
+	MemorySeqPosMax func(ctx uintptr, seqID int32) int32
+
 	// ModelChatTemplate returns the model's built-in Jinja chat template
 	// (purego copies the returned const char*; NULL becomes "") or "" if the
 	// GGUF has none. name may be 0 for the default template. May be nil on
@@ -195,6 +204,10 @@ func TryLoadAllBackends(llamaLibPath string) {
 		dir + "\\ggml.dll",
 		"ggml.dll",
 	}
+	if runtime.GOOS != "windows" {
+		// Linux/macOS: libggml.so sits next to libllama.so (found through LD_LIBRARY_PATH when dir is ".").
+		candidates = []string{dir + "/libggml.so", "libggml.so"}
+	}
 
 	for _, path := range candidates {
 		handle, err := openLib(path)
@@ -235,6 +248,11 @@ func Open(libPath string) (*LlamaLib, error) {
 		_ = closeLib(handle)
 		return nil, err
 	}
+	// Linux hands settings blocks to C by value; see llama_dl_linux.go. No-op on Windows.
+	if err := lib.platformFixups(); err != nil {
+		_ = closeLib(handle)
+		return nil, err
+	}
 
 	return lib, nil
 }
@@ -256,26 +274,28 @@ func (lib *LlamaLib) registerSymbols() (retErr error) {
 		ptr  any
 		name string
 	}
-	symbols := []sym{
-		{&lib.LoadModelFromFile, "llama_load_model_from_file"},
-		{&lib.FreeModel, "llama_free_model"},
-		{&lib.NewContextWithModel, "llama_new_context_with_model"},
-		{&lib.FreeContext, "llama_free"},
-		{&lib.ModelGetVocab, "llama_model_get_vocab"},
-		{&lib.Tokenize, "llama_tokenize"},
-		{&lib.Decode, "llama_decode"},
-		{&lib.BackendInit, "llama_backend_init"},
-		{&lib.BackendFree, "llama_backend_free"},
-		{&lib.GetLogitsIth, "llama_get_logits_ith"},
-		{&lib.NVocab, "llama_n_vocab"},
-		{&lib.NCtx, "llama_n_ctx"},
-		{&lib.TokenToPiece, "llama_token_to_piece"},
-		{&lib.TokenEOS, "llama_token_eos"},
+	required := []struct {
+		ptr   any
+		names []string
+	}{
+		{&lib.LoadModelFromFile, []string{"llama_model_load_from_file", "llama_load_model_from_file"}},
+		{&lib.FreeModel, []string{"llama_model_free", "llama_free_model"}},
+		{&lib.NewContextWithModel, []string{"llama_init_from_model", "llama_new_context_with_model"}},
+		{&lib.FreeContext, []string{"llama_free"}},
+		{&lib.ModelGetVocab, []string{"llama_model_get_vocab"}},
+		{&lib.Tokenize, []string{"llama_tokenize"}},
+		{&lib.Decode, []string{"llama_decode"}},
+		{&lib.BackendInit, []string{"llama_backend_init"}},
+		{&lib.BackendFree, []string{"llama_backend_free"}},
+		{&lib.GetLogitsIth, []string{"llama_get_logits_ith"}},
+		{&lib.NVocab, []string{"llama_vocab_n_tokens", "llama_n_vocab"}},
+		{&lib.NCtx, []string{"llama_n_ctx"}},
+		{&lib.TokenToPiece, []string{"llama_token_to_piece"}},
+		{&lib.TokenEOS, []string{"llama_vocab_eos", "llama_token_eos"}},
 	}
-
-	for _, s := range symbols {
-		if err := registerSym(s.ptr, lib.handle, s.name); err != nil {
-			return fmt.Errorf("bridge: register %q: %w", s.name, err)
+	for _, s := range required {
+		if err := registerSymFirst(s.ptr, lib.handle, s.names...); err != nil {
+			return err
 		}
 	}
 
@@ -284,7 +304,8 @@ func (lib *LlamaLib) registerSymbols() (retErr error) {
 		{&lib.KVCacheClear, "llama_kv_cache_clear"},
 		{&lib.GetMemory, "llama_get_memory"},
 		{&lib.MemoryClear, "llama_memory_clear"},
-		{&lib.TokenEOT, "llama_token_eot"},
+		{&lib.MemorySeqRm, "llama_memory_seq_rm"},
+		{&lib.MemorySeqPosMax, "llama_memory_seq_pos_max"},
 		{&lib.TokenIsEOG, "llama_vocab_is_eog"},
 		{&lib.BackendLoadAll, "ggml_backend_load_all"},
 		{&lib.ModelChatTemplate, "llama_model_chat_template"},
@@ -307,8 +328,19 @@ func (lib *LlamaLib) registerSymbols() (retErr error) {
 	for _, s := range optionalSymbols {
 		_ = registerSym(s.ptr, lib.handle, s.name) // ignore error
 	}
+	_ = registerSymFirst(&lib.TokenEOT, lib.handle, "llama_vocab_eot", "llama_token_eot")
 
 	return nil
+}
+
+// registerSymFirst binds the first name that exists in the shared library.
+func registerSymFirst(fptr any, handle uintptr, names ...string) error {
+	for _, name := range names {
+		if err := registerSym(fptr, handle, name); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("bridge: none of %v found in library", names)
 }
 
 // registerSym wraps purego.RegisterLibFunc with panic recovery.
@@ -407,7 +439,10 @@ const modelParamsNGPULayersOffset = 16
 func (lib *LlamaLib) ModelParamsBuffer(nGPULayers int) [ModelParamsBufSize]byte {
 	var buf [ModelParamsBufSize]byte
 	if lib.llamaModelDefaultParamsRaw != nil {
-		lib.llamaModelDefaultParamsRaw(uintptr(unsafe.Pointer(&buf[0])))
+		heap := HeapNew[[ModelParamsBufSize]byte]()
+		lib.llamaModelDefaultParamsRaw(uintptr(unsafe.Pointer(&heap[0])))
+		runtime.KeepAlive(heap)
+		buf = *heap
 	} else {
 		p := DefaultModelParams(nGPULayers)
 		copy(buf[:], (*[unsafe.Sizeof(LlamaModelParams{})]byte)(unsafe.Pointer(&p))[:])
@@ -426,8 +461,9 @@ func (lib *LlamaLib) ModelParamsBuffer(nGPULayers int) [ModelParamsBufSize]byte 
 // Falls back to the hand-crafted DefaultModelParams if the symbol is absent.
 func (lib *LlamaLib) ModelDefaultParams(nGPULayers int) LlamaModelParams {
 	if lib.llamaModelDefaultParamsRaw != nil {
-		var buf [128]byte // oversized so any future growth is safe
+		buf := HeapNew[[128]byte]() // oversized so any future growth is safe
 		lib.llamaModelDefaultParamsRaw(uintptr(unsafe.Pointer(&buf[0])))
+		runtime.KeepAlive(buf)
 
 		// Dump raw bytes so we can confirm the actual C struct layout.
 		// Look for the n_gpu_layers field offset in these logs.
@@ -465,23 +501,31 @@ const LlamaContextParamsSize = 512
 // Named fields cover the stable head of the struct; the rest is a zeroed
 // byte array so the DLL never reads garbage for newer optional fields.
 //
-//	Offset  Size  Field
-//	0       4     n_ctx           (uint32, 0 = from model)
-//	4       4     n_batch         (uint32, default 512)
-//	8       4     n_ubatch        (uint32, default 512)
-//	12      4     n_seq_max       (uint32, default 1)
-//	16      4     n_threads       (int32)
-//	20      4     n_threads_batch (int32)
-//	24+     ...   all other fields zeroed — NULL pointers, 0 enums
+//	Offset  Size  Field (b12973 llama.h head)
+//	0       4     n_ctx
+//	4       4     n_batch
+//	8       4     n_ubatch
+//	12      4     n_seq_max
+//	16      4     n_rs_seq
+//	20      4     n_outputs_max
+//	24      4     n_outputs_max_per_seq
+//	28      4     n_threads
+//	32      4     n_threads_batch
+//	Hand-crafted values are only a fallback when llama_context_default_params is
+//	missing; Linux/Windows production builds call the DLL default instead (176 bytes
+//	by-value on Linux per llama_dl_linux.go).
 //	Total: 512 bytes (over-allocated; safe)
 type LlamaContextParams struct {
-	NCtx          uint32
-	NBatch        uint32
-	NUbatch       uint32
-	NSeqMax       uint32
-	NThreads      int32
-	NThreadsBatch int32
-	_rest         [LlamaContextParamsSize - 24]byte //nolint:unused
+	NCtx                uint32
+	NBatch              uint32
+	NUbatch             uint32
+	NSeqMax             uint32
+	NRsSeq              uint32
+	NOutputsMax         uint32
+	NOutputsMaxPerSeq   uint32
+	NThreads            int32
+	NThreadsBatch       int32
+	_rest               [LlamaContextParamsSize - 36]byte //nolint:unused
 }
 
 // DefaultContextParams returns a LlamaContextParams with sensible defaults.
@@ -510,8 +554,9 @@ func DefaultContextParams(nCtx uint32, nThreads int) LlamaContextParams {
 func (lib *LlamaLib) ContextDefaultParams(nCtx uint32, nThreads int) LlamaContextParams {
 	if lib.llamaContextDefaultParamsRaw != nil {
 		log.Printf("bridge: using DLL llama_context_default_params (struct size %d bytes)", LlamaContextParamsSize)
-		var buf [LlamaContextParamsSize]byte
+		buf := HeapNew[[LlamaContextParamsSize]byte]()
 		lib.llamaContextDefaultParamsRaw(uintptr(unsafe.Pointer(&buf[0])))
+		runtime.KeepAlive(buf)
 		p := *(*LlamaContextParams)(unsafe.Pointer(&buf[0]))
 		if nCtx > 0 {
 			p.NCtx = nCtx
@@ -526,7 +571,7 @@ func (lib *LlamaLib) ContextDefaultParams(nCtx uint32, nThreads int) LlamaContex
 	return DefaultContextParams(nCtx, nThreads)
 }
 
-// LlamaBatch mirrors llama_batch in llama.h.
+// LlamaBatch mirrors llama_batch in llama.h (b12973+; all_pos_* fields removed).
 // Used for single-sequence decode calls in Generate.
 //
 //	Offset  Size  Field
@@ -538,24 +583,29 @@ func (lib *LlamaLib) ContextDefaultParams(nCtx uint32, nThreads int) LlamaContex
 //	32      8     n_seq_id      (*int32)
 //	40      8     seq_id        (**int32)
 //	48      8     logits        (*int8)
-//	56      4     all_pos_0     (llama_pos / int32)
-//	60      4     all_pos_1     (llama_pos / int32)
-//	64      4     all_seq_id    (llama_seq_id / int32)
-//	68      4     _trailing_pad
-//	Total: 72 bytes
+//	Total: 56 bytes
 type LlamaBatch struct {
-	NTokens  int32
-	_pad     int32 //nolint:unused
-	Token    uintptr
-	Embd     uintptr
-	Pos      uintptr
-	NSeqID   uintptr
-	SeqID    uintptr
-	Logits   uintptr
-	AllPos0  int32
-	AllPos1  int32
-	AllSeqID int32
-	_tpad    int32 //nolint:unused
+	NTokens int32
+	_pad    int32 //nolint:unused
+	Token   uintptr
+	Embd    uintptr
+	Pos     uintptr
+	NSeqID  uintptr
+	SeqID   uintptr
+	Logits  uintptr
+}
+
+// HeapNew returns a zeroed *T that is guaranteed to live on the Go heap.
+//
+// Anything whose address is handed to C as a plain number (uintptr) must live on
+// the heap. A plain new(T) whose pointer only becomes a uintptr does not "escape",
+// so the compiler keeps it on the goroutine stack; when that stack grows during the
+// call it is copied elsewhere, the uintptr goes stale, and C writes into the old,
+// abandoned memory. On Linux this made llama_context_default_params look all-zero
+// (n_batch=0) and every model fail to load. reflect.New always allocates on the heap,
+// and Go's heap never moves objects.
+func HeapNew[T any]() *T {
+	return reflect.New(reflect.TypeFor[T]()).Interface().(*T)
 }
 
 // UnsafePtr returns an unsafe.Pointer to p, which can be cast to uintptr for

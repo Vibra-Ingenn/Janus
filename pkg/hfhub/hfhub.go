@@ -6,6 +6,8 @@ package hfhub
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,9 @@ import (
 	"sync"
 	"time"
 
+	"janus/pkg/gguftrim"
+	"janus/pkg/gpumem"
+	"janus/pkg/modelcheck"
 	"janus/pkg/vramfit"
 )
 
@@ -37,12 +42,15 @@ type Repo struct {
 
 // File is one downloadable model. Split models (name-00001-of-00003.gguf) are one File with several Parts.
 type File struct {
-	Name  string   `json:"name"`
-	Quant string   `json:"quant"`
-	Size  int64    `json:"size_bytes"`
-	Parts []string `json:"parts"`
-	Fit   string   `json:"fit"` // "yes", "partly", "too_big"
-	Best  bool     `json:"best"`
+	Name       string            `json:"name"`
+	Quant      string            `json:"quant"`
+	Size       int64             `json:"size_bytes"`
+	Parts      []string          `json:"parts"`
+	PartSHA256 []string          `json:"part_sha256"` // parallel to parts; empty = no published hash
+	Fit        string            `json:"fit"`         // "yes", "partly", "too_big"
+	Best       bool              `json:"best"`
+	partSHA    map[string]string `json:"-"`
+	partSizes  map[string]int64  `json:"-"`
 }
 
 func token() string { return strings.TrimSpace(os.Getenv("HF_TOKEN")) }
@@ -110,31 +118,38 @@ func Files(ctx context.Context, repo string, vramBytes int64) ([]File, error) {
 		Path string `json:"path"`
 		Size int64  `json:"size"`
 		LFS  *struct {
-			Size int64 `json:"size"`
+			Size int64  `json:"size"`
+			OID  string `json:"oid"`
 		} `json:"lfs"`
 	}
 	if err := get(ctx, BaseURL+"/api/models/"+repo+"/tree/main?recursive=true", &tree); err != nil {
 		return nil, err
 	}
-	byName := map[string]*File{}
+	byName := map[string]*fileBuild{}
 	var order []string
 	for _, e := range tree {
 		if e.Type != "file" || !strings.HasSuffix(strings.ToLower(e.Path), ".gguf") {
 			continue
 		}
 		size := e.Size
+		sha := ""
 		if e.LFS != nil && e.LFS.Size > 0 {
 			size = e.LFS.Size
+		}
+		if e.LFS != nil && e.LFS.OID != "" {
+			sha = strings.TrimPrefix(strings.TrimPrefix(e.LFS.OID, "sha256:"), "sha256:")
 		}
 		name := splitBase(e.Path)
 		f, ok := byName[name]
 		if !ok {
-			f = &File{Name: name, Quant: quantOf(name)}
+			f = &fileBuild{File: File{Name: name, Quant: quantOf(name)}, partSHA: map[string]string{}, partSizes: map[string]int64{}}
 			byName[name] = f
 			order = append(order, name)
 		}
 		f.Size += size
 		f.Parts = append(f.Parts, e.Path)
+		f.partSHA[e.Path] = sha
+		f.partSizes[e.Path] = size
 	}
 	files := make([]File, 0, len(order))
 	for _, n := range order {
@@ -144,7 +159,14 @@ func Files(ctx context.Context, repo string, vramBytes int64) ([]File, error) {
 			continue
 		}
 		f.Fit = Fit(f.Size, vramBytes)
-		files = append(files, *f)
+		out := f.File
+		out.partSHA = f.partSHA
+		out.partSizes = f.partSizes
+		out.PartSHA256 = make([]string, 0, len(f.Parts))
+		for _, p := range f.Parts {
+			out.PartSHA256 = append(out.PartSHA256, f.partSHA[p])
+		}
+		files = append(files, out)
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Size > files[j].Size })
 	markBestForPC(files)
@@ -193,14 +215,30 @@ func markBestForPC(files []File) {
 	}
 }
 
-// Fit delegates to pkg/vramfit (one rule for server and UI).
+type fileBuild struct {
+	File
+	partSHA   map[string]string
+	partSizes map[string]int64
+}
+
+// Fit says whether a model file runs fully on the graphics card ("yes"), needs some of it on the CPU
+// ("partly"), or is too big to be practical ("too_big"). About 1.5 GB is kept back for the context.
+// The rule lives in pkg/vramfit so the server and the screen use one function.
 func Fit(fileBytes, vramBytes int64) string {
 	return vramfit.Fit(fileBytes, vramBytes)
 }
 
 // VRAMBudgetBytes reads the same graphics memory budget the rest of Janus uses.
+// Linux counts every nvidia-smi card. When that scan is empty, the Windows per-card probe is used.
 func VRAMBudgetBytes() int64 {
-	return vramfit.BudgetBytes()
+	vramfit.Warm()
+	if len(gpumem.ScanGPUs()) > 0 {
+		return gpumem.SplitVRAMBudgetBytes()
+	}
+	if n := vramfit.BudgetBytes(); n > 0 {
+		return n
+	}
+	return gpumem.SplitVRAMBudgetBytes()
 }
 
 func validRepo(repo string) bool {
@@ -257,19 +295,25 @@ func isHelperFile(name string) bool {
 
 // Job is one download, as the console sees it.
 type Job struct {
-	ID        string `json:"id"`
-	Repo      string `json:"repo"`
-	Name      string `json:"name"`
-	Done      int64  `json:"done_bytes"`
-	Total     int64  `json:"total_bytes"`
-	Speed     int64  `json:"bytes_per_sec"`
-	State     string `json:"state"` // downloading, paused, done, cancelled, failed
-	Error     string `json:"error,omitempty"`
-	Path      string `json:"path,omitempty"`
-	parts     []string
-	destDir   string
-	cancel    context.CancelFunc
-	keepParts bool
+	ID              string   `json:"id"`
+	Repo            string   `json:"repo"`
+	Name            string   `json:"name"`
+	Done            int64    `json:"done_bytes"`
+	Total           int64    `json:"total_bytes"`
+	Speed           int64    `json:"bytes_per_sec"`
+	State           string   `json:"state"` // downloading, paused, done, cancelled, failed
+	Error           string   `json:"error,omitempty"`
+	Info            string   `json:"info,omitempty"`
+	Path            string   `json:"path,omitempty"`
+	PublishedSHA256 string   `json:"published_sha256,omitempty"`
+	PartSHA256      []string `json:"part_sha256,omitempty"`
+	parts           []string
+	partSHA         map[string]string
+	partSizes       map[string]int64
+	destDir         string
+	cancel          context.CancelFunc
+	keepParts       bool
+	strictSHA       bool
 }
 
 // Manager runs downloads one file at a time per job, several jobs at once.
@@ -284,6 +328,70 @@ func NewManager() *Manager {
 }
 
 func jobID(repo, name string) string { return repo + "/" + name }
+
+func cloneStrMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneIntMap(in map[string]int64) map[string]int64 {
+	if len(in) == 0 {
+		return map[string]int64{}
+	}
+	out := make(map[string]int64, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// Resume continues a paused or failed download without calling Hugging Face again.
+func (m *Manager) Resume(id string) (*Job, error) {
+	m.mu.Lock()
+	j, ok := m.jobs[id]
+	if !ok {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("no download with id %q", id)
+	}
+	switch j.State {
+	case "downloading":
+		m.mu.Unlock()
+		return j, nil
+	case "paused", "failed":
+		// fall through
+	case "done":
+		m.mu.Unlock()
+		return j, nil
+	default:
+		m.mu.Unlock()
+		return nil, fmt.Errorf("download is %s; nothing to resume", j.State)
+	}
+	if j.cancel != nil {
+		// stale cancel from pause; replaced below
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j.cancel = cancel
+	j.State = "downloading"
+	j.Error = ""
+	j.Info = ""
+	j.keepParts = false
+	j.Speed = 0
+	if j.partSHA == nil {
+		j.partSHA = map[string]string{}
+	}
+	if j.partSizes == nil {
+		j.partSizes = map[string]int64{}
+	}
+	m.mu.Unlock()
+	go m.run(ctx, j)
+	return j, nil
+}
 
 // Start begins (or resumes) downloading a model into destDir.
 func (m *Manager) Start(repo string, f File, destDir string) (*Job, error) {
@@ -301,22 +409,128 @@ func (m *Manager) Start(repo string, f File, destDir string) (*Job, error) {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return nil, err
 	}
-	id := jobID(repo, f.Name)
-	dest := filepath.Join(destDir, f.Name)
-	if st, err := os.Stat(dest); err == nil && st.Size() > 0 {
+	finalPath := filepath.Join(destDir, f.Name)
+	if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
 		return nil, errors.New("Already on this PC")
 	}
+	id := jobID(repo, f.Name)
 	m.mu.Lock()
-	if j, ok := m.jobs[id]; ok && j.State == "downloading" {
-		m.mu.Unlock()
-		return nil, errors.New("Already downloading")
+	if j, ok := m.jobs[id]; ok {
+		switch j.State {
+		case "downloading":
+			m.mu.Unlock()
+			return j, nil
+		case "paused", "failed":
+			j.Total = f.Size
+			j.parts = append([]string(nil), f.Parts...)
+			applyFileHashes(j, f)
+			m.mu.Unlock()
+			return m.Resume(id)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &Job{ID: id, Repo: repo, Name: f.Name, Total: f.Size, State: "downloading", parts: f.Parts, destDir: destDir, cancel: cancel}
+	j := &Job{
+		ID: id, Repo: repo, Name: f.Name, Total: f.Size, State: "downloading",
+		parts: append([]string(nil), f.Parts...), destDir: destDir, cancel: cancel,
+	}
+	applyFileHashes(j, f)
 	m.jobs[id] = j
 	m.mu.Unlock()
 	go m.run(ctx, j)
 	return j, nil
+}
+
+func applyFileHashes(j *Job, f File) {
+	j.partSHA = cloneStrMap(f.partSHA)
+	j.partSizes = cloneIntMap(f.partSizes)
+	if j.partSHA == nil {
+		j.partSHA = map[string]string{}
+	}
+	if j.partSizes == nil {
+		j.partSizes = map[string]int64{}
+	}
+	for i, p := range f.Parts {
+		if i < len(f.PartSHA256) && strings.TrimSpace(f.PartSHA256[i]) != "" {
+			j.partSHA[p] = strings.TrimSpace(f.PartSHA256[i])
+		}
+	}
+	shas := make([]string, 0, len(f.Parts))
+	for _, p := range f.Parts {
+		shas = append(shas, j.partSHA[p])
+	}
+	j.PartSHA256 = shas
+	j.PublishedSHA256 = ""
+	if len(shas) > 0 {
+		j.PublishedSHA256 = shas[0]
+	}
+	j.strictSHA = false
+	for _, s := range f.PartSHA256 {
+		if strings.TrimSpace(s) != "" {
+			j.strictSHA = true
+			break
+		}
+	}
+}
+
+func looksLikeGGUF(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 4)
+	n, err := io.ReadFull(f, buf)
+	return err == nil && n == 4 && string(buf) == "GGUF"
+}
+
+func partDest(dir, part string) string {
+	return filepath.Join(dir, filepath.Base(filepath.FromSlash(part)))
+}
+
+func (j *Job) doneBytesOnDisk(dataDir string) int64 {
+	dir := dataDir
+	if len(j.parts) > 1 {
+		dir = filepath.Join(dataDir, strings.TrimSuffix(j.Name, filepath.Ext(j.Name)))
+	}
+	var sum int64
+	for _, part := range j.parts {
+		dest := partDest(dir, part)
+		if st, err := os.Stat(dest); err == nil {
+			sum += st.Size()
+			continue
+		}
+		if st, err := os.Stat(dest + ".part"); err == nil {
+			sum += st.Size()
+		}
+	}
+	return sum
+}
+
+func verifyPartFile(path string, expectedSize int64, shaHex string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if expectedSize > 0 && st.Size() != expectedSize {
+		return fmt.Errorf("file size is %d bytes, expected %d", st.Size(), expectedSize)
+	}
+	if shaHex == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, strings.TrimPrefix(shaHex, "sha256:")) {
+		return fmt.Errorf("checksum did not match")
+	}
+	return nil
 }
 
 func (m *Manager) run(ctx context.Context, j *Job) {
@@ -325,6 +539,7 @@ func (m *Manager) run(ctx context.Context, j *Job) {
 		dir = filepath.Join(j.destDir, strings.TrimSuffix(j.Name, filepath.Ext(j.Name)))
 		_ = os.MkdirAll(dir, 0o755)
 	}
+	m.setDone(j, j.doneBytesOnDisk(j.destDir), 0)
 	var first string
 	var doneBefore int64
 	for i, part := range j.parts {
@@ -343,7 +558,15 @@ func (m *Manager) run(ctx context.Context, j *Job) {
 				j.State = "cancelled"
 				removeParts(dir, j.parts)
 			default:
-				j.State, j.Error = "failed", err.Error()
+				pct := 0
+				if j.Total > 0 {
+					pct = int(j.Done * 100 / j.Total)
+				}
+				j.State = "failed"
+				j.Error = fmt.Sprintf("The download stopped at %d%%.", pct)
+				if err != nil && !strings.Contains(err.Error(), "stopped at") {
+					j.Error = j.Error + " " + err.Error()
+				}
 			}
 			j.Speed = 0
 			m.mu.Unlock()
@@ -357,19 +580,73 @@ func (m *Manager) run(ctx context.Context, j *Job) {
 
 // fetch downloads one file to dest via dest+".part", resuming a partial file. It returns the file's size.
 func (m *Manager) fetch(ctx context.Context, j *Job, part, dest string, doneBefore int64) (int64, error) {
+	expected := j.partSizes[part]
+	sha := j.partSHA[part]
+
 	if st, err := os.Stat(dest); err == nil {
-		m.setDone(j, doneBefore+st.Size(), 0)
-		return st.Size(), nil
+		if err := verifyPartFile(dest, expected, sha); err != nil {
+			_ = os.Remove(dest)
+		} else {
+			m.setDone(j, doneBefore+st.Size(), 0)
+			return st.Size(), nil
+		}
 	}
+
+	restartFromScratch := func(reason string) (int64, error) {
+		tmp := dest + ".part"
+		_ = os.Remove(tmp)
+		m.mu.Lock()
+		if reason != "" {
+			j.Info = reason
+		}
+		savedSHA := j.partSHA[part]
+		j.partSHA[part] = ""
+		m.mu.Unlock()
+		got, err := m.fetchOnce(ctx, j, part, dest, doneBefore, 0)
+		m.mu.Lock()
+		if savedSHA != "" && j.partSHA[part] == "" {
+			j.partSHA[part] = savedSHA
+		}
+		m.mu.Unlock()
+		return got, err
+	}
+
 	tmp := dest + ".part"
 	var have int64
 	if st, err := os.Stat(tmp); err == nil {
 		have = st.Size()
+		if expected > 0 && have > expected {
+			return restartFromScratch("The partial file looked wrong; download restarted from the beginning.")
+		}
 	}
+
+	got, err := m.fetchOnce(ctx, j, part, dest, doneBefore, have)
+	if err != nil {
+		msg := err.Error()
+		lower := strings.ToLower(msg)
+		if strings.Contains(msg, "Hash does not match") || strings.Contains(msg, "download blocked") {
+			return got, err
+		}
+		if j.strictSHA && (strings.Contains(lower, "checksum") || strings.Contains(lower, "file size")) {
+			return got, err
+		}
+		if strings.Contains(lower, "checksum") || strings.Contains(lower, "file size") {
+			return restartFromScratch("The partial file did not match the server; download restarted from the beginning.")
+		}
+		return got, err
+	}
+	return got, nil
+}
+
+func (m *Manager) fetchOnce(ctx context.Context, j *Job, part, dest string, doneBefore, have int64) (int64, error) {
+	expected := j.partSizes[part]
+	sha := j.partSHA[part]
+	tmp := dest + ".part"
+
 	u := BaseURL + "/" + j.Repo + "/resolve/main/" + escapePath(part)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return 0, err
+		return have, err
 	}
 	if t := token(); t != "" {
 		req.Header.Set("Authorization", "Bearer "+t)
@@ -382,18 +659,44 @@ func (m *Manager) fetch(ctx context.Context, j *Job, part, dest string, doneBefo
 		return have, err
 	}
 	defer resp.Body.Close()
+
 	flags := os.O_CREATE | os.O_WRONLY
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		flags |= os.O_APPEND
 	case http.StatusOK:
+		if have > 0 {
+			_ = os.Remove(tmp)
+			have = 0
+			m.mu.Lock()
+			j.Info = "The server sent the whole file again; download restarted from the beginning."
+			m.mu.Unlock()
+		}
 		flags |= os.O_TRUNC
-		have = 0
+	case http.StatusRequestedRangeNotSatisfiable:
+		if expected > 0 && have >= expected {
+			if err := verifyPartFile(tmp, expected, ""); err == nil {
+				if sha != "" {
+					if err := verifyPartFile(tmp, expected, sha); err != nil {
+						_ = os.Remove(tmp)
+						return have, err
+					}
+				}
+				if err := os.Rename(tmp, dest); err != nil {
+					return have, err
+				}
+				m.setDone(j, doneBefore+expected, 0)
+				return expected, nil
+			}
+		}
+		_ = os.Remove(tmp)
+		return have, fmt.Errorf("Hugging Face refused to continue this download (HTTP 416)")
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return have, errors.New("this model needs a Hugging Face token (Settings > Hugging Face token) and its licence accepted on huggingface.co")
 	default:
 		return have, fmt.Errorf("Hugging Face answered %s", resp.Status)
 	}
+
 	out, err := os.OpenFile(tmp, flags, 0o644)
 	if err != nil {
 		return have, err
@@ -424,6 +727,46 @@ func (m *Manager) fetch(ctx context.Context, j *Job, part, dest string, doneBefo
 	}
 	if err := out.Close(); err != nil {
 		return got, err
+	}
+	if err := verifyPartFile(tmp, expected, sha); err != nil {
+		if j.strictSHA && sha != "" && strings.Contains(strings.ToLower(err.Error()), "checksum") {
+			expect := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(sha), "sha256:"))
+			why := fmt.Sprintf("Hash does not match — not used.\nExpected: %s\n", expect)
+			if _, qerr := modelcheck.MoveToQuarantine(tmp, j.destDir, why); qerr != nil {
+				_ = os.Remove(tmp)
+			}
+			return got, errors.New("Hash does not match - not used")
+		}
+		return got, err
+	}
+	if looksLikeGGUF(tmp) {
+		check := modelcheck.CheckFile(tmp)
+		if check.Verdict == modelcheck.VerdictBlocked {
+			why := check.Detail
+			if check.Err != "" {
+				why = check.Err
+			}
+			if _, qerr := modelcheck.MoveToQuarantine(tmp, j.destDir, why); qerr != nil {
+				_ = os.Remove(tmp)
+			}
+			detail := check.Detail
+			if detail == "" {
+				detail = check.Err
+			}
+			return got, fmt.Errorf("download blocked: %s", detail)
+		}
+		if _, trimErr := gguftrim.TrimFile(tmp, j.destDir); trimErr != nil {
+			_ = os.Remove(tmp)
+			return got, trimErr
+		}
+		if err := os.Rename(tmp, dest); err != nil {
+			return got, err
+		}
+		if store, serr := modelcheck.OpenStore(j.destDir); serr == nil {
+			_ = store.Put(dest, check)
+		}
+		m.setDone(j, doneBefore+got, 0)
+		return got, nil
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		return got, err

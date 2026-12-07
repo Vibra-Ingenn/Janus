@@ -110,9 +110,11 @@ func Middleware(next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		where, model, tokens := readMeta(r.Context())
-		if model == "" {
-			model = r.URL.Query().Get("model")
+		where, model, tokens, tokSpeed := readMeta(r.Context())
+		if model == "" || model == "—" || strings.EqualFold(model, "local") {
+			if q := strings.TrimSpace(r.URL.Query().Get("model")); q != "" && !strings.EqualFold(q, "local") {
+				model = q
+			}
 		}
 		if model == "" {
 			model = "—"
@@ -134,13 +136,17 @@ func Middleware(next http.Handler) http.Handler {
 		if sw.status >= 400 {
 			res = http.StatusText(sw.status)
 		}
+		speed := time.Since(start).Round(time.Millisecond).String()
+		if tokSpeed != "" {
+			speed = tokSpeed
+		}
 		Record(Entry{
 			Time:   start.Format("15:04:05"),
 			Client: client,
 			Model:  model,
 			Where:  where,
 			Tokens: tokens,
-			Speed:  time.Since(start).Round(time.Millisecond).String(),
+			Speed:  speed,
 			Result: res,
 			Status: sw.status,
 		})

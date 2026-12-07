@@ -6,15 +6,48 @@
   }
   window.go = go;
 
+  function parseApiBody(text) {
+    try {
+      const o = JSON.parse(text);
+      let err = "";
+      if (typeof o.error === "string") {
+        err = o.error;
+      } else if (o.error && o.error.message) {
+        err = o.error.message;
+      }
+      return { error: err || text, fix: o.janus_fix || null };
+    } catch (_) {
+      return { error: text, fix: null };
+    }
+  }
+
   async function j(url, opts) {
     const r = await fetch(API + url, opts);
-    if (!r.ok) throw new Error(await r.text());
+    if (!r.ok) {
+      const text = await r.text();
+      const parsed = parseApiBody(text);
+      const e = new Error(text);
+      e.parsed = parsed;
+      throw e;
+    }
     return r.json();
   }
 
   function fmtGB(bytes) {
     if (!bytes) return "—";
     return (bytes / (1024 ** 3)).toFixed(1) + " GB";
+  }
+
+  function shortGpuName(nm) {
+    nm = nm || "";
+    return nm.replace(/^NVIDIA GeForce /i, "").replace(/^AMD Radeon /i, "");
+  }
+
+  function shortenMiddle(s, maxLen) {
+    s = String(s || "");
+    if (s.length <= maxLen) return s;
+    const keep = Math.max(8, Math.floor((maxLen - 1) / 2));
+    return s.slice(0, keep) + "…" + s.slice(-(maxLen - keep - 1));
   }
 
   async function refreshTopBar() {
@@ -24,58 +57,78 @@
       if (!pill) return;
       const nameEl = pill.querySelector(".model-name");
       const metas = pill.querySelectorAll(".meta");
-      const path = eng.model_path || "";
+      const loading = eng.loading && eng.loading.active;
+      const path = (loading && eng.loading.path) || eng.model_path || "";
       const base = path.split(/[/\\]/).pop() || path;
-      if (nameEl) nameEl.textContent = base ? base.replace(/\.gguf$/i, "") : "No model loaded";
+      const fullName = base ? base.replace(/\.gguf$/i, "") : (loading ? "Loading…" : "No model loaded");
+      if (nameEl) {
+        nameEl.textContent = shortenMiddle(fullName, 42);
+        nameEl.title = fullName;
+      }
       if (metas[0]) metas[0].textContent = eng.backend ? eng.backend.toUpperCase() : "CPU";
       const used = eng.vram_used_mb || 0;
       const ceil = eng.vram_ceil_mb || 0;
+      const gpus = eng.gpus || [];
+      const gpuN = eng.gpu_count || gpus.length || 0;
       const bar = pill.querySelector(".bar i");
       if (bar && ceil > 0) bar.style.width = Math.min(100, (used / ceil) * 100) + "%";
+      const vramWrap = pill.querySelector(".vram");
       const vramMeta = pill.querySelector(".vram .meta");
+      const devs = eng.graphics_devices || [];
+      let vramLine = ceil ? "VRAM " + (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB" : "VRAM —";
+      if (gpuN > 1) vramLine += " · " + gpuN + " GPUs";
+      else if (devs.length > 1) vramLine = devs.length + " GPUs · " + (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB";
       if (vramMeta) {
-        const devs = eng.graphics_devices || [];
-        const line = devs.length > 1
-          ? devs.length + " GPUs · " + (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB"
-          : ("VRAM " + (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB");
-        vramMeta.textContent = line;
-        vramMeta.title = devs.length
-          ? devs.map(d => "GPU " + d.index + " " + (d.name || "GPU") + ": " + ((d.used_mib || 0) / 1024).toFixed(1) + " / " + (d.total_mib / 1024).toFixed(1) + " GB").join(" · ")
-          : line;
+        vramMeta.textContent = vramLine;
+        vramMeta.title = vramLine;
+      }
+      if (vramWrap && gpus.length) {
+        vramWrap.title = gpus.map(function (g) {
+          const nm = g.name || "GPU";
+          const buf = g.model_buffer_mib ? ", model buffer " + g.model_buffer_mib.toFixed(0) + " MiB (" + (g.model_buffer_device || "?") + ")" : "";
+          return "GPU " + g.index + " " + nm + ": " + (g.used_mb / 1024).toFixed(1) + " / " + (g.total_mb / 1024).toFixed(1) + " GB, " + (g.util_pct || 0) + "% load" + (g.temp_c ? ", " + g.temp_c + "°C" : "") + buf;
+        }).join("\n");
+      } else if (vramWrap && devs.length) {
+        vramWrap.title = devs.map(function (d) {
+          return "GPU " + d.index + " " + (d.name || "GPU") + ": " + ((d.used_mib || 0) / 1024).toFixed(1) + " / " + ((d.total_mib || 0) / 1024).toFixed(1) + " GB";
+        }).join("\n");
       }
       setText("#stat-loaded", base ? base.replace(/\.gguf$/i, "") : "None");
-      const statVram = document.querySelector("#stat-vram");
-      if (statVram) {
-        const devs = eng.graphics_devices || [];
-        if (ceil) {
-          let html = (used / 1024).toFixed(1) + " / " + (ceil / 1024).toFixed(1) + " GB";
-          if (devs.length > 1) {
-            const detail = devs.map(d => {
-              const shortName = (d.name || "GPU " + d.index).replace(/^NVIDIA GeForce\s+/i, "").replace(/\s+Laptop GPU$/i, "");
-              return shortName + ": " + ((d.used_mib || 0) / 1024).toFixed(1) + "/" + (d.total_mib / 1024).toFixed(1) + " GB";
-            }).join(" · ");
-            html += '<div style="font-size:11px;font-weight:400;color:var(--text-2);margin-top:4px;line-height:1.35">' + escapeHtml(detail) + "</div>";
-          }
-          statVram.innerHTML = html;
-        } else {
-          statVram.textContent = "—";
-        }
+      renderStatVram(eng);
+      if (eng.last_load_error) {
+        renderFixLine(document.querySelector("#models-fix"), eng.last_load_error, eng.last_load_fix || null);
       }
+      if (eng.vram_slider_max_mb && document.querySelector("#set-vram-ceiling")) {
+        const vr = document.querySelector("#set-vram-ceiling");
+        vr.max = String(eng.vram_slider_max_mb);
+      }
+      renderSpecSpeedFromStatus(eng);
       const endpoint = document.querySelector(".top-right .endpoint");
       if (endpoint && cfg.api_base) endpoint.textContent = cfg.api_base.replace(/^https?:\/\//, "");
     } catch (_) {}
   }
 
-  function fitFromBudget(bytes, budgetBytes) {
-    if (!bytes || !budgetBytes) return null;
-    return bytes + 1.5 * 1024 ** 3 <= budgetBytes ? "yes" : bytes <= 2 * budgetBytes ? "partly" : "too_big";
+  function templateTag(status, note) {
+    if (!status) return "";
+    const cls = status === "Official template" ? "ok" : status.indexOf("replaced") >= 0 ? "warn" : "";
+    return '<span class="tag ' + cls + '" title="' + escapeAttr(note || status) + '"><i></i>' + escapeHtml(status) + "</span>";
   }
 
-  function fitTag(bytes, budgetBytes) {
-    if (!bytes || !budgetBytes) return '<span class="note">—</span>';
-    const fit = fitFromBudget(bytes, budgetBytes);
+  function safetyTag(status, note) {
+    if (!status || status === "unchecked") return '<span class="tag" title="Not checked yet"><i></i>Unchecked</span>';
+    if (status === "checked") return '<span class="tag ok" title="' + escapeAttr(note || "Checked — no issues found") + '"><i></i>Checked</span>';
+    if (status === "look") return '<span class="tag warn" title="' + escapeAttr(note || "Template has flagged words — review before use") + '"><i></i>Look</span>';
+    if (status === "blocked") return '<span class="tag bad" title="' + escapeAttr(note || "Blocked") + '"><i></i>Blocked</span>';
+    return "";
+  }
+
+  // Same rule Discover uses (pkg/hfhub Fit): room for the file plus 1.5 GB = yes; up to twice the memory = partly.
+  function fitTag(bytes, vramBytes) {
+    if (!bytes || !vramBytes) return '<span class="note">—</span>';
+    const vram = vramBytes;
+    const fit = bytes + 1.5 * 1024 ** 3 <= vram ? "yes" : bytes <= 2 * vram ? "partly" : "too_big";
     const [cls, label] = FIT[fit];
-    return '<span class="tag ' + cls + '"><i></i>' + label + "</span>";
+    return '<span class="fit-label ' + cls + '"><i></i>' + label + "</span>";
   }
 
   async function refreshModels() {
@@ -84,8 +137,12 @@
     try {
       const [data, eng] = await Promise.all([j("/models/list"), j("/engine/status")]);
       const models = data.models || [];
+      refreshDraftModelOptions(models);
+      const loadingInfo = eng.loading || {};
+      const loadingActive = !!loadingInfo.active;
+      const loadingPath = (loadingInfo.path || "").replace(/\\/g, "/").toLowerCase();
       // The engine reports C:/ paths and the list gives C:\ paths; compare them the same way.
-      const budget = eng.vram_budget_bytes || (eng.vram_ceil_mb ? eng.vram_ceil_mb * 1024 * 1024 : 0);
+      const budget = eng.fit_vram_bytes || eng.vram_budget_bytes || (eng.vram_ceil_mb ? eng.vram_ceil_mb * 1024 * 1024 : 0);
       const samePath = p => String(p || "").replace(/\\/g, "/").toLowerCase();
       const loadedPath = samePath(eng.model_path);
       tbody.innerHTML = "";
@@ -95,19 +152,39 @@
       for (const m of models) {
         const tr = document.createElement("tr");
         const size = m.size_bytes ? fmtGB(m.size_bytes) : "—";
-        const isLoaded = !!m.loaded || (loadedPath && m.path && loadedPath === samePath(m.path));
-        const loadBtn = isLoaded
-          ? '<button class="btn sm" data-unload>Unload</button>'
-          : '<button class="btn sm primary" data-load="' + escapeAttr(m.path || m.name) + '">Load</button>';
+        const rowPath = samePath(m.path);
+        const isLoaded = !!m.loaded || (loadedPath && m.path && loadedPath === rowPath);
+        const isLoadingRow = loadingActive && loadingPath && rowPath === loadingPath;
+        const blocked = m.safety_status === "blocked";
+        let loadBtn;
+        if (isLoadingRow) {
+          loadBtn = '<button class="btn sm warn" data-unload>Stop loading</button>';
+        } else if (isLoaded) {
+          loadBtn = '<button class="btn sm ghost" data-unload>Unload</button>';
+        } else if (blocked) {
+          loadBtn = '<button class="btn sm ghost" disabled title="' + escapeAttr(m.safety_note || "Blocked") + '">Load</button>';
+        } else {
+          loadBtn = '<button class="btn sm ghost" data-load="' + escapeAttr(m.path || m.name) + '">Load</button>';
+        }
+        let loadProgress = "";
+        if (isLoadingRow) {
+          const lp = loadProgressInfo(loadingInfo);
+          loadProgress = '<div class="note">' + escapeHtml(lp.text) + '</div>' +
+            (lp.pct !== null ? '<div class="progress" style="width:100%;max-width:220px;margin-top:4px"><i style="width:' + lp.pct.toFixed(1) + '%"></i></div>' : "");
+        }
         tr.innerHTML =
           '<td><div class="name">' + escapeHtml(m.name) +
           (isLoaded ? ' <span class="tag live" style="margin-left:6px"><i style="background:var(--ok)"></i>Loaded</span>' : "") +
           (m.source === "ollama" ? ' <span class="tag" style="margin-left:6px">Ollama</span>' : "") +
           (m.kind === "embedding" ? ' <span class="tag warn" style="margin-left:6px" title="Turns text into numbers for search tools. It can\'t chat."><i></i>Embedding, not for chat</span>' : "") +
+          (m.local_file !== false && m.safety_status ? ' <span style="margin-left:6px">' + safetyTag(m.safety_status, m.safety_note) + "</span>" : "") +
+          (m.local_file !== false && m.template_status ? ' <span style="margin-left:6px">' + templateTag(m.template_status, m.template_note) + "</span>" : "") +
           '</div>' +
           (m.aliases && m.aliases.length ? '<div class="note">Same file as: ' + escapeHtml(m.aliases.join(", ")) + '</div>' : "") +
           (m.gpu_layer_parts ? '<div class="note">' + escapeHtml(m.gpu_layer_parts) + '</div>' : "") +
           (m.speed_note ? '<div class="note">' + escapeHtml(m.speed_note) + '</div>' : "") +
+          (m.ctx_size ? '<div class="note">Context window: ' + m.ctx_size + ' tokens</div>' : "") +
+          loadProgress +
           '<div class="path">' + escapeHtml(m.path || "") + '</div></td>' +
           '<td class="mono hide-sm">' + size + '</td>' +
           '<td style="white-space:nowrap">' + fitTag(m.size_bytes, budget) + '</td>' +
@@ -119,10 +196,21 @@
           btn.disabled = true;
           btn.textContent = "Loading…";
           try {
-            await j("/models/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model_path: btn.getAttribute("data-load") }) });
+            const resp = await j("/models/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model_path: btn.getAttribute("data-load") }) });
+            if (resp.status === "loading") {
+              btn.textContent = "Loading…";
+            }
             await refreshTopBar();
             await refreshModels();
-          } catch (e) { alert(e.message); btn.textContent = "Load"; }
+          } catch (e) {
+            const msg = errText(e);
+            if (msg.indexOf("already loading") >= 0) {
+              alert("This model is already loading.");
+            } else {
+              renderFixLine(document.querySelector("#models-fix"), msg, errFix(e));
+            }
+            btn.textContent = "Load";
+          }
           btn.disabled = false;
         });
       });
@@ -177,8 +265,11 @@
         const tr = document.createElement("tr");
         const ok = e.status < 400;
         const cloud = e.where && e.where !== "This PC";
+        const modelFull = e.model || "—";
+        const modelShort = shortenMiddle(modelFull, 32);
         tr.innerHTML =
-          "<td>" + escapeHtml(e.time) + "</td><td class=\"c\">" + escapeHtml(e.client || "—") + "</td><td>" + escapeHtml(e.model || "—") + "</td>" +
+          "<td>" + escapeHtml(e.time) + "</td><td class=\"c\">" + escapeHtml(e.client || "—") + "</td>" +
+          '<td title="' + escapeAttr(modelFull) + '">' + escapeHtml(modelShort) + "</td>" +
           '<td class="' + (cloud ? "warnline" : "") + '">' + escapeHtml(e.where || "This PC") + "</td>" +
           '<td class="hide-sm">' + escapeHtml(e.tokens || "—") + "</td><td>" + escapeHtml(e.speed || "—") + "</td>" +
           '<td><span class="tag ' + (ok ? "ok" : "bad") + '"><i></i>' + escapeHtml(String(e.status)) + "</span></td>";
@@ -269,7 +360,7 @@
       const srvCount0 = document.querySelector('.nav[data-p="server"] .count');
       if (srvCount0) srvCount0.textContent = "";
       if (!peers.length) {
-        host.innerHTML = '<div class="note" style="padding:10px">No other tools running. Start Terminus, Vox Vena, or Vibe Engine and they appear here.</div>';
+        host.innerHTML = '<div class="note" style="padding:10px">No other\u00a0tools running. Start Terminus, Vox Vena, or Vibe Engine and they appear here.</div>';
         return;
       }
       host.innerHTML = "";
@@ -348,13 +439,15 @@
       for (const f of files) {
         const [cls, label] = FIT[f.fit] || ["", f.fit];
         const tr = document.createElement("tr");
+        const sha = (f.part_sha256 && f.part_sha256[0]) ? f.part_sha256[0].slice(0, 12) + "…" : "no published hash";
         tr.innerHTML = '<td class="mono">' + escapeHtml(f.quant || f.name) +
           (f.best ? ' <span class="tag" style="margin-left:4px">Best for this PC</span>' : "") +
           (f.parts.length > 1 ? ' <span class="note">' + f.parts.length + " parts</span>" : "") +
-          '<div class="path">' + escapeHtml(f.name) + "</div></td>" +
+          '<div class="path">' + escapeHtml(f.name) + '</div>' +
+          '<div class="note" title="' + escapeAttr((f.part_sha256 && f.part_sha256[0]) || "") + '">SHA-256: ' + escapeHtml(sha) + "</div></td>" +
           '<td class="mono" style="white-space:nowrap">' + fmtGB(f.size_bytes) + "</td>" +
-          '<td style="white-space:nowrap"><span class="tag ' + cls + '"><i></i>' + label + "</span></td>" +
-          '<td><button class="btn sm' + (f.best ? " primary" : "") + '">Download</button></td>';
+          '<td style="white-space:nowrap"><span class="fit-label ' + cls + '"><i></i>' + label + "</span></td>" +
+          '<td><button class="btn sm">Download</button></td>';
         tr.querySelector("button").addEventListener("click", (ev) => {
           if (ev.target.disabled) return;
           hubDownload(repo, f.name);
@@ -414,12 +507,13 @@
         }
         if (job.state === "done") {
           hubRowState.delete(key);
-          setHubRowProgress(repo, name, '<span class="tag ok"><i></i>Downloaded ✓</span>');
+          setHubRowProgress(repo, name, '<span class="tag ok"><i></i>Downloaded</span>');
           return;
         }
         if (job.state === "failed") {
           hubRowState.delete(key);
-          setHubRowProgress(repo, name, '<button class="btn sm">Failed — Retry</button>');
+          const label = job.error && job.error.indexOf("Hash does not match") >= 0 ? "Hash does not match - not used" : "Failed — Retry";
+          setHubRowProgress(repo, name, '<button class="btn sm">' + escapeHtml(label) + "</button>");
           return;
         }
       } catch (_) {}
@@ -428,7 +522,14 @@
   }
 
   async function hubAction(id, action) {
-    await j("/models/downloads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, action }) });
+    try {
+      const r = await j("/models/downloads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, action }) });
+      if (r && r.ok === false) {
+        alert(r.error || ("Could not " + action + " this download."));
+      }
+    } catch (e) {
+      alert(errText(e));
+    }
     refreshDownloads();
   }
 
@@ -448,8 +549,18 @@
         let status = fmtGB(d.done_bytes) + " / " + fmtGB(d.total_bytes);
         if (d.state === "downloading" && d.bytes_per_sec) status += " · " + (d.bytes_per_sec / 1e6).toFixed(0) + " MB/s";
         if (d.state === "paused") status += " · paused";
+        if (d.info) status += " · " + d.info;
         if (d.state === "done") status = "Done · in My Models";
-        if (d.state === "failed") status = "Failed: " + d.error;
+        if (d.state === "failed") {
+          const pctFail = d.total_bytes ? Math.min(100, Math.round((d.done_bytes / d.total_bytes) * 100)) : 0;
+          if (d.error && d.error.indexOf("Hash does not match") >= 0) {
+            status = "Hash does not match - not used";
+          } else {
+            status = d.error && d.error.indexOf("stopped at") >= 0
+              ? d.error
+              : "The download stopped at " + pctFail + "%.";
+          }
+        }
         let buttons = "";
         if (d.state === "downloading") buttons = '<button class="btn ghost sm" data-a="pause">Pause</button><button class="btn ghost sm" data-a="cancel">Cancel</button>';
         if (d.state === "paused") buttons = '<button class="btn ghost sm" data-a="resume">Resume</button><button class="btn ghost sm" data-a="cancel">Cancel</button>';
@@ -457,7 +568,7 @@
         row.innerHTML = '<span class="mono" style="color:var(--text)">' + escapeHtml(d.name) + '</span><div class="progress"><i style="width:' + pct.toFixed(1) + '%"></i></div><span class="mono">' + escapeHtml(status) + "</span>" + buttons;
         row.querySelectorAll("[data-a]").forEach(b => b.addEventListener("click", () => {
           const a = b.getAttribute("data-a");
-          if (a === "resume") hubDownload(d.repo, d.name); else hubAction(d.id, a);
+          hubAction(d.id, a === "resume" ? "resume" : a);
         }));
         host.appendChild(row);
       }
@@ -467,10 +578,98 @@
   }
 
   function errText(e) {
-    try { return JSON.parse(e.message).error || e.message; } catch (_) { return e.message; }
+    if (e && e.parsed) {
+      return e.parsed.error;
+    }
+    try {
+      return parseApiBody(e.message).error || e.message;
+    } catch (_) {
+      return e.message;
+    }
+  }
+
+  function errFix(e) {
+    if (e && e.parsed) {
+      return e.parsed.fix;
+    }
+    try {
+      return parseApiBody(e.message).fix;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function renderFixLine(host, message, fix) {
+    if (!host) {
+      return;
+    }
+    host.innerHTML = "";
+    if (!message && !fix) {
+      return;
+    }
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:10px;flex-wrap:wrap";
+    if (message) {
+      const msg = document.createElement("span");
+      msg.className = "warnline";
+      msg.textContent = message;
+      row.appendChild(msg);
+    }
+    if (fix && fix.label) {
+      const btn = document.createElement("button");
+      btn.className = "btn sm ghost";
+      btn.textContent = fix.label;
+      btn.addEventListener("click", () => runJanusFix(fix));
+      row.appendChild(btn);
+    }
+    host.appendChild(row);
+  }
+
+  async function runJanusFix(fix) {
+    if (!fix || !fix.action) {
+      return;
+    }
+    switch (fix.action) {
+      case "load_last_model": {
+        const eng = await j("/engine/status");
+        const path = eng.model_path || settingsCache.JANUS_MODEL_PATH;
+        if (path) {
+          await j("/models/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model_path: path }) });
+          go("test");
+          refreshTopBar();
+          refreshModels();
+        } else {
+          go("models");
+        }
+        break;
+      }
+      case "scan_models":
+        await scanPC(true);
+        go("models");
+        refreshModels();
+        break;
+      case "open_settings_keys":
+        go("settings");
+        document.querySelector("#set-openrouter-key")?.focus();
+        break;
+      case "discover_smaller":
+        go("discover");
+        break;
+      case "resume_download":
+        refreshDownloads();
+        go("discover");
+        break;
+      default:
+        break;
+    }
   }
 
   let settingsCache = {};
+  let envSetCache = {};
+  let defaultDownloadDir = "";
+  let cachedLocalModels = [];
+  let janusStopped = false;
+  const pollTimers = [];
   const CTX_SIZES = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
   const MAX_TOKEN_STEPS = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
 
@@ -509,8 +708,9 @@
       tbody.innerHTML = "";
       for (const f of rows) {
         const tr = document.createElement("tr");
+        const mfLocked = !!envSetCache.JANUS_MODEL_SEARCH_PATHS;
         const rm = f.removable
-          ? '<button class="btn ghost sm" data-rm="' + escapeAttr(f.path) + '">Remove</button>'
+          ? '<button class="btn ghost sm" data-rm="' + escapeAttr(f.path) + '"' + (mfLocked ? " disabled" : "") + ">Remove</button>"
           : '<span class="note">built-in</span>';
         tr.innerHTML =
           '<td class="path">' + escapeHtml(f.path) + "</td>" +
@@ -532,10 +732,100 @@
     }
   }
 
+  function refreshDraftModelOptions(models) {
+    if (Array.isArray(models)) {
+      cachedLocalModels = models.filter(m => m.local_file !== false && m.kind !== "embedding" && m.path);
+    }
+    const sel = document.querySelector("#set-draft-model");
+    if (!sel) return;
+    const current = (settingsCache.JANUS_DRAFT_MODEL || sel.value || "").trim();
+    sel.innerHTML = '<option value="">None selected</option>';
+    let matched = current === "";
+    for (const m of cachedLocalModels) {
+      const opt = document.createElement("option");
+      opt.value = m.path;
+      const sz = m.size_bytes ? " (" + fmtGB(m.size_bytes) + ")" : "";
+      opt.textContent = (m.name || m.path) + sz;
+      if (current && (m.path === current || m.path.toLowerCase() === current.toLowerCase())) {
+        opt.selected = true;
+        matched = true;
+      }
+      sel.appendChild(opt);
+    }
+    if (current && !matched) {
+      const opt = document.createElement("option");
+      opt.value = current;
+      opt.textContent = current.split(/[/\\]/).pop() + " (configured)";
+      opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  function formatTPSDiff(soloTPS, draftTPS, draftModel) {
+    if (!soloTPS && !draftTPS) return "Not measured yet";
+    let pct = "";
+    if (soloTPS > 0 && draftTPS > 0) {
+      const diff = ((draftTPS - soloTPS) / soloTPS) * 100;
+      const sign = diff >= 0 ? "+" : "";
+      pct = " (" + sign + diff.toFixed(0) + "%)";
+    }
+    const via = draftModel ? " · draft: " + draftModel.split(/[/\\]/).pop() : "";
+    return "Without draft: " + soloTPS.toFixed(1) + " tok/s → With draft: " + draftTPS.toFixed(1) + " tok/s" + pct + via;
+  }
+
+  function renderSpecSpeedFromStatus(eng) {
+    const el = document.querySelector("#spec-speed-readout");
+    if (!el || !eng || el.dataset.measuring === "1") return;
+    if (eng.spec_solo_tps > 0 || eng.spec_draft_tps > 0) {
+      el.textContent = formatTPSDiff(eng.spec_solo_tps || 0, eng.spec_draft_tps || 0, eng.spec_draft_model || "");
+    }
+  }
+
+  function applyEnvBadges(envSet) {
+    envSet = envSet || {};
+    document.querySelectorAll("[data-setting-key]").forEach(field => {
+      const key = field.getAttribute("data-setting-key");
+      const ctl = field.querySelector(".ctl");
+      if (!ctl || !key) return;
+      const isEnv = !!envSet[key];
+      let badge = ctl.querySelector(".env-badge");
+      if (isEnv) {
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "tag warn env-badge";
+          badge.textContent = "set by environment";
+          ctl.appendChild(badge);
+        }
+        badge.title = "Pinned by environment variable " + key + ". Unset it in your environment to edit here.";
+      } else if (badge) {
+        badge.remove();
+      }
+      ctl.querySelectorAll("input, select, button").forEach(el => {
+        el.disabled = isEnv;
+      });
+      ctl.querySelectorAll(".switch").forEach(sw => {
+        sw.classList.toggle("disabled", isEnv);
+        if (isEnv) sw.setAttribute("aria-disabled", "true");
+        else sw.removeAttribute("aria-disabled");
+      });
+    });
+    const mfBadge = document.querySelector("#model-folders-env-badge");
+    const mfEnv = !!envSet.JANUS_MODEL_SEARCH_PATHS;
+    if (mfBadge) {
+      mfBadge.innerHTML = mfEnv
+        ? '<span class="tag warn env-badge" title="Pinned by environment variable JANUS_MODEL_SEARCH_PATHS. Unset it in your environment to edit folders here.">set by environment</span>'
+        : "";
+    }
+    const mfAdd = document.querySelector("#model-folder-add");
+    if (mfAdd) mfAdd.disabled = mfEnv;
+  }
+
   async function refreshSettingsForm() {
     try {
       const data = await j("/config/settings");
       settingsCache = data.values || {};
+      envSetCache = data.env_set || {};
+      defaultDownloadDir = data.default_download_dir || "";
       const verRow = document.querySelector("#settings-version");
       if (verRow) {
         const v = await j("/version");
@@ -543,12 +833,16 @@
       }
       setText("#settings-path", data.path || "—");
       bindSettingsControls();
+      applyEnvBadges(envSetCache);
       refreshModelFolders();
+      refreshDraftModelOptions(null);
     } catch (_) {}
   }
 
   function bindSettingsControls() {
     const v = settingsCache;
+    const autoSw = document.querySelector("#set-auto");
+    if (autoSw) autoSw.classList.toggle("on", v.JANUS_AUTO !== "0" && v.JANUS_AUTO !== "false" && v.JANUS_AUTO !== "no");
     const defer = document.querySelector("#set-defer-load");
     if (defer) {
       const on = v.JANUS_DEFER_MODEL_LOAD === "1" || v.JANUS_DEFER_MODEL_LOAD === "true";
@@ -580,12 +874,24 @@
     if (pf) pf.value = v.JANUS_PROMPT_FORMAT || "";
     const think = document.querySelector("#set-think");
     if (think) think.classList.toggle("on", v.JANUS_THINK !== "false");
+    const specSw = document.querySelector("#set-speculative");
+    if (specSw) specSw.classList.toggle("on", v.JANUS_SPECULATIVE === "1" || v.JANUS_SPECULATIVE === "true" || v.JANUS_SPECULATIVE === "yes");
+    const draftSel = document.querySelector("#set-draft-model");
+    if (draftSel && v.JANUS_DRAFT_MODEL !== undefined) draftSel.value = v.JANUS_DRAFT_MODEL;
+    const pcacheSw = document.querySelector("#set-prompt-cache");
+    if (pcacheSw) pcacheSw.classList.toggle("on", v.JANUS_PROMPT_CACHE !== "0" && v.JANUS_PROMPT_CACHE !== "false" && v.JANUS_PROMPT_CACHE !== "no");
+    const warmSw = document.querySelector("#set-warm-models");
+    if (warmSw) warmSw.classList.toggle("on", v.JANUS_WARM_MODELS !== "0" && v.JANUS_WARM_MODELS !== "false" && v.JANUS_WARM_MODELS !== "no");
+    const nub = document.querySelector("#set-n-ubatch");
+    if (nub) nub.value = v.JANUS_N_UBATCH || "";
     const maxT = document.querySelector("#set-max-tokens");
     const maxTVal = document.querySelector("#set-max-tokens-val");
     if (maxT) {
       maxT.value = maxTokIndexFromVal(v.JANUS_MAX_TOKENS || "4096");
       if (maxTVal) maxTVal.textContent = fmtCtx(MAX_TOKEN_STEPS[maxT.value] || 4096) + " tokens";
     }
+    const tmt = document.querySelector("#set-thinking-max-tokens");
+    if (tmt) tmt.value = v.JANUS_THINKING_MAX_TOKENS || "";
     const rp = document.querySelector("#set-repeat-penalty");
     const rpVal = document.querySelector("#set-repeat-penalty-val");
     if (rp) {
@@ -598,6 +904,13 @@
     if (rln) {
       rln.value = v.JANUS_REPEAT_LAST_N || "64";
       if (rlnVal) rlnVal.textContent = rln.value + " tokens";
+    }
+    const scanUser = document.querySelector("#set-scan-user-paths");
+    if (scanUser) scanUser.classList.toggle("on", v.JANUS_SCAN_USER_PATHS !== "0");
+    const hfDir = document.querySelector("#set-hf-download-dir");
+    if (hfDir) {
+      hfDir.value = v.JANUS_HF_DOWNLOAD_DIR || "";
+      if (defaultDownloadDir) hfDir.placeholder = defaultDownloadDir;
     }
     const hf = document.querySelector("#set-hf-token");
     if (hf) hf.value = v.HF_TOKEN || "";
@@ -632,12 +945,18 @@
   }
 
   async function saveSetting(key, value) {
-    await j("/config/settings", {
+    if (envSetCache[key]) return;
+    const resp = await j("/config/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ values: { [key]: value } })
     });
-    settingsCache[key] = value;
+    if (resp && resp.values) settingsCache = resp.values;
+    else settingsCache[key] = value;
+    if (resp && resp.env_set) {
+      envSetCache = resp.env_set;
+      applyEnvBadges(envSetCache);
+    }
   }
 
   async function saveListenPort(port) {
@@ -646,6 +965,12 @@
   }
 
   function wireSettingsEvents() {
+    document.querySelector("#set-auto")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      if (el.classList.contains("disabled")) return;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_AUTO", el.classList.contains("on") ? "1" : "0");
+    });
     document.querySelector("#set-defer-load")?.addEventListener("change", e =>
       saveSetting("JANUS_DEFER_MODEL_LOAD", e.target.value === "1" ? "1" : "0"));
     document.querySelector("#set-backend")?.addEventListener("change", e => saveSetting("INFERENCE_BACKEND", e.target.value));
@@ -671,9 +996,59 @@
     document.querySelector("#set-prompt-format")?.addEventListener("change", e => saveSetting("JANUS_PROMPT_FORMAT", e.target.value));
     document.querySelector("#set-think")?.addEventListener("click", async e => {
       const el = e.currentTarget;
+      if (el.classList.contains("disabled")) return;
       el.classList.toggle("on");
       await saveSetting("JANUS_THINK", el.classList.contains("on") ? "true" : "false");
     });
+    document.querySelector("#set-speculative")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      if (el.classList.contains("disabled")) return;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_SPECULATIVE", el.classList.contains("on") ? "1" : "0");
+    });
+    document.querySelector("#set-draft-model")?.addEventListener("change", async e => {
+      await saveSetting("JANUS_DRAFT_MODEL", e.target.value);
+    });
+    document.querySelector("#btn-spec-bench")?.addEventListener("click", async () => {
+      const btn = document.querySelector("#btn-spec-bench");
+      const out = document.querySelector("#spec-speed-readout");
+      const draftSel = document.querySelector("#set-draft-model");
+      const draftModel = (draftSel && draftSel.value) || settingsCache.JANUS_DRAFT_MODEL || "";
+      if (!btn || !out) return;
+      btn.disabled = true;
+      btn.textContent = "Measuring…";
+      out.dataset.measuring = "1";
+      out.textContent = "Running same prompt without and with draft model…";
+      try {
+        const res = await j("/engine/speculative/benchmark", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ draft_model: draftModel })
+        });
+        const matchNote = res.identical ? " · answers identical" : " · answers differ";
+        out.textContent = formatTPSDiff(res.solo_tps || 0, res.draft_tps || 0, res.draft_model || draftModel) + matchNote;
+      } catch (e) {
+        out.textContent = errText(e);
+      } finally {
+        delete out.dataset.measuring;
+        btn.disabled = false;
+        btn.textContent = "Measure before / after";
+      }
+    });
+    document.querySelector("#set-prompt-cache")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      if (el.classList.contains("disabled")) return;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_PROMPT_CACHE", el.classList.contains("on") ? "1" : "0");
+    });
+    document.querySelector("#set-warm-models")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      if (el.classList.contains("disabled")) return;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_WARM_MODELS", el.classList.contains("on") ? "1" : "0");
+    });
+    document.querySelector("#set-n-ubatch")?.addEventListener("change", e =>
+      saveSetting("JANUS_N_UBATCH", e.target.value));
     document.querySelector("#set-max-tokens")?.addEventListener("input", e => {
       const n = MAX_TOKEN_STEPS[e.target.value] || 4096;
       const v = document.querySelector("#set-max-tokens-val");
@@ -681,6 +1056,8 @@
     });
     document.querySelector("#set-max-tokens")?.addEventListener("change", e =>
       saveSetting("JANUS_MAX_TOKENS", String(MAX_TOKEN_STEPS[e.target.value] || 4096)));
+    document.querySelector("#set-thinking-max-tokens")?.addEventListener("change", e =>
+      saveSetting("JANUS_THINKING_MAX_TOKENS", e.target.value));
     document.querySelector("#set-repeat-penalty")?.addEventListener("input", e => {
       const v = document.querySelector("#set-repeat-penalty-val");
       if (v) v.textContent = (e.target.value / 100).toFixed(2);
@@ -693,6 +1070,16 @@
     });
     document.querySelector("#set-repeat-last-n")?.addEventListener("change", e =>
       saveSetting("JANUS_REPEAT_LAST_N", e.target.value));
+    document.querySelector("#set-scan-user-paths")?.addEventListener("click", async e => {
+      const el = e.currentTarget;
+      if (el.classList.contains("disabled")) return;
+      el.classList.toggle("on");
+      await saveSetting("JANUS_SCAN_USER_PATHS", el.classList.contains("on") ? "1" : "0");
+      refreshModelFolders();
+      refreshModels();
+    });
+    document.querySelector("#set-hf-download-dir")?.addEventListener("change", e =>
+      saveSetting("JANUS_HF_DOWNLOAD_DIR", e.target.value.trim()));
     document.querySelector("#set-hf-token")?.addEventListener("change", e => saveSetting("HF_TOKEN", e.target.value));
     document.querySelector("#set-ollama-url")?.addEventListener("change", e => saveSetting("OLLAMA_BASE_URL", e.target.value));
     document.querySelector("#set-openrouter-key")?.addEventListener("change", e => saveSetting("OPENROUTER_API_KEY", e.target.value));
@@ -744,6 +1131,7 @@
     document.querySelector("#model-folder-add")?.addEventListener("click", addFolderPrompt);
     document.querySelector("#models-add-folder")?.addEventListener("click", addFolderPrompt);
     document.querySelector("#models-scan-pc")?.addEventListener("click", () => scanPC(true));
+    document.querySelector("#models-check")?.addEventListener("click", checkAllModels);
   }
 
   // "Scan this PC": searches every drive for model files and adds the folders it finds.
@@ -773,6 +1161,23 @@
     }
   }
 
+  async function checkAllModels() {
+    const btn = document.querySelector("#models-check");
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+    try {
+      const data = await j("/models/check", { method: "POST" });
+      const scan = document.querySelector("#scan-status");
+      if (scan) scan.textContent = "Safety check: " + data.clean + " checked, " + data.look + " look, " + data.blocked + " blocked";
+      await refreshModels();
+    } catch (e) {
+      alert(errText(e));
+    }
+    btn.disabled = false;
+    btn.textContent = "Check models";
+  }
+
   async function addFolderPrompt() {
     const path = window.prompt("Folder path to scan for .gguf models:");
     if (!path) return;
@@ -790,6 +1195,139 @@
   function setText(sel, text) {
     const el = document.querySelector(sel);
     if (el) el.textContent = text;
+  }
+
+  function renderStatVram(eng) {
+    const box = document.querySelector("#stat-vram");
+    if (!box) return;
+    const gpus = eng.gpus || [];
+    const devs = eng.graphics_devices || [];
+    const ceil = eng.vram_ceil_mb || 0;
+    if (!gpus.length && devs.length > 1) {
+      box.innerHTML = devs.map(function (d) {
+        const total = d.total_mib || 0;
+        const used = d.used_mib || 0;
+        const pct = total ? Math.min(100, (used / total) * 100) : 0;
+        const nm = d.name || ("GPU " + d.index);
+        const short = shortGpuName(nm);
+        return '<div class="gpu-line" title="' + escapeAttr(nm) + '"><span class="gpu-nm">' + escapeHtml(short) + '</span>' +
+          '<span class="gpu-num">' + (used / 1024).toFixed(1) + "/" + (total / 1024).toFixed(1) + ' GB</span>' +
+          '<span class="bar sm"><i style="width:' + pct.toFixed(0) + '%"></i></span></div>';
+      }).join("");
+      return;
+    }
+    if (!gpus.length || gpus.length === 1) {
+      const used = eng.vram_used_mb || gpus[0]?.used_mb || 0;
+      const total = ceil || gpus[0]?.total_mb || 0;
+      box.innerHTML = total ? (used / 1024).toFixed(1) + " / " + (total / 1024).toFixed(1) + " GB" : "—";
+      return;
+    }
+    box.innerHTML = gpus.map(function (g) {
+      const pct = g.total_mb ? Math.min(100, (g.used_mb / g.total_mb) * 100) : 0;
+      const nm = g.name || ("GPU " + g.index);
+      const short = shortGpuName(nm);
+      return '<div class="gpu-line" title="' + escapeAttr(nm) + '"><span class="gpu-nm">' + escapeHtml(short) + '</span>' +
+        '<span class="gpu-num">' + (g.used_mb / 1024).toFixed(1) + "/" + (g.total_mb / 1024).toFixed(1) + ' GB</span>' +
+        '<span class="bar sm"><i style="width:' + pct.toFixed(0) + '%"></i></span></div>';
+    }).join("");
+  }
+
+  function renderLivePanel(targetSel, live) {
+    const el = document.querySelector(targetSel);
+    if (!el) return;
+    if (!live) {
+      el.innerHTML = '<div class="note">Waiting for engine…</div>';
+      return;
+    }
+  const idle = live.idle && !(live.load && live.load.active) && !(live.gen && live.gen.active);
+    if (idle) {
+      el.classList.remove("busy");
+      el.innerHTML = '<div class="live-idle note">Quiet — nothing loading or answering right now.</div>';
+      return;
+    }
+    el.classList.add("busy");
+    let html = "";
+    if (live.load && live.load.active) {
+      const lp = loadProgressInfo(live.load);
+      html += '<div class="live-block"><div class="live-title warn">Loading model</div>' +
+        '<div class="live-stage">' + escapeHtml(lp.text) + "</div>" +
+        (live.load.layer_summary ? '<div class="live-detail">' + escapeHtml(live.load.layer_summary) + "</div>" : "") +
+        (lp.pct !== null ? '<div class="bar live-bar"><i style="width:' + lp.pct.toFixed(1) + '%;background:var(--accent)"></i></div>' : "") +
+        "</div>";
+    }
+    if (live.gpus && live.gpus.length) {
+      html += '<div class="live-block"><div class="live-title">Graphics cards</div><div class="live-gpus">';
+      live.gpus.forEach(function (g) {
+        const nm = g.name || ("GPU " + g.index);
+        const short = shortGpuName(nm);
+        html += '<div class="live-gpu" title="' + escapeAttr(nm) + '"><span>' + escapeHtml(short) + "</span>" +
+          '<span class="mono">' + (g.used_mb / 1024).toFixed(1) + "/" + (g.total_mb / 1024).toFixed(1) + " GB · " +
+          (g.util_pct || 0) + "% · " + (g.temp_c || "—") + "°C" +
+          (g.model_buffer_mib ? " · model buffer " + g.model_buffer_mib.toFixed(0) + " MiB (" + escapeHtml(g.model_buffer_device || "") + ")" : "") +
+          (g.offload_summary ? " · " + escapeHtml(g.offload_summary) : "") + "</span></div>";
+      });
+      html += "</div></div>";
+    }
+    if (live.gen && live.gen.active) {
+      const g = live.gen;
+      html += '<div class="live-block"><div class="live-title ok">Answering</div>' +
+        '<div class="live-grid">' +
+        '<div>Read prompt<b>' + (g.prompt_tps ? g.prompt_tps.toFixed(1) + " tok/s" : "—") + "</b></div>" +
+        '<div>Writing<b>' + (g.decode_tps ? g.decode_tps.toFixed(1) + " tok/s" : "—") + "</b></div>" +
+        '<div>First word<b>' + (g.ttft_ms ? Math.round(g.ttft_ms) + " ms" : "—") + "</b></div>" +
+        '<div>Tokens<b>' + (g.tokens_out || 0) + "</b></div>" +
+        '<div>Context<b>' + (g.context_used || "—") + " / " + (g.context_max || "—") + "</b></div>" +
+        '<div>App<b>' + escapeHtml((g.client || "—").slice(0, 24)) + "</b></div></div></div>";
+    }
+    if (live.recent_requests && live.recent_requests.length) {
+      html += '<div class="live-block"><div class="live-title">Last requests</div><table class="live-req"><tbody>';
+      live.recent_requests.slice(0, 10).forEach(function (r) {
+        html += "<tr><td>" + escapeHtml(r.time) + "</td><td title='" + escapeAttr(r.client) + "'>" + escapeHtml((r.client || "—").slice(0, 18)) +
+          "</td><td class='mono'>" + escapeHtml(r.speed || "—") + "</td><td>" + escapeHtml(r.tokens || "—") + "</td></tr>";
+      });
+      html += "</tbody></table></div>";
+    }
+    el.innerHTML = html || '<div class="note">—</div>';
+  }
+
+  async function refreshLive() {
+    try {
+      const live = await j("/engine/live");
+      renderLivePanel("#live-panel-models", live);
+      renderLivePanel("#live-panel-test", live);
+      // Rebuilding the model table every second while a model loads made the
+      // page flicker (owner, 2026-11-16): refresh it when a load starts or ends,
+      // and every 5 s in between.
+      const active = !!(live.load && live.load.active);
+      const now = Date.now();
+      if (active !== liveWasLoading || (active && now - liveLastModelsRefresh > 5000)) {
+        liveLastModelsRefresh = now;
+        refreshTopBar();
+        refreshModels();
+      }
+      liveWasLoading = active;
+    } catch (_) {}
+  }
+  let liveWasLoading = false;
+  let liveLastModelsRefresh = 0;
+
+  // What to say about a load in progress. Janus maps the file into memory, so
+  // bytes_done often stays near 0 until the end: then "0.0 of 8.0 GB, ~13 h
+  // left" is wrong. Show the bar and time left only when the count moves.
+  function loadProgressInfo(info) {
+    info = info || {};
+    const secs = Math.round(info.seconds || 0);
+    const total = info.bytes_total || 0;
+    const done = info.bytes_done || 0;
+    const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
+    if (total > 0 && pct >= 2) {
+      let t = "Reading " + (done / 1024 ** 3).toFixed(1) + " of " + (total / 1024 ** 3).toFixed(1) + " GB";
+      if (info.eta_sec > 0 && info.eta_sec < 3600) t += " · about " + Math.round(info.eta_sec) + " s left";
+      return { text: t, pct: pct };
+    }
+    const t = "Loading" + (total > 0 ? " " + (total / 1024 ** 3).toFixed(1) + " GB" : "") +
+      (secs ? " · " + secs + " s so far" : "") + " · a big model takes 1 to 2 minutes";
+    return { text: t, pct: null };
   }
 
   function escapeHtml(s) {
@@ -826,18 +1364,26 @@
       const data = await j("/models/recommended?task=" + encodeURIComponent(task));
       const picks = data.picks || [];
       if (!picks.length) {
-        panel.innerHTML = '<div class="note">No recommended models passed the live check for this PC.</div>';
+        panel.innerHTML =
+          '<div class="note">Nothing on this list fits this PC.</div>' +
+          '<div style="margin-top:8px"><button type="button" class="btn sm ghost" data-search-instead>Search instead</button></div>';
+        panel.querySelector("[data-search-instead]")?.addEventListener("click", () => {
+          document.querySelector("#hub-q")?.focus();
+        });
         return;
       }
       const p = picks[0];
+      const offlineNote = data.offline_fallback
+        ? '<div class="note" style="margin-bottom:8px">Hugging Face could not be checked live; showing the built-in list.</div>'
+        : "";
       const fit = p.fit === "yes" ? '<span class="tag ok"><i></i>Fits your graphics card</span>' :
         p.fit === "partly" ? '<span class="tag warn"><i></i>Will be slower: partly on the processor</span>' :
         '<span class="tag bad"><i></i>Too big for this PC</span>';
       const local = p.local_path;
       const btn = local
-        ? '<button class="btn sm primary" data-load-local="' + escapeAttr(p.local_path) + '">Load</button>'
-        : '<button class="btn sm primary" data-dl-repo="' + escapeAttr(p.repo) + '" data-dl-file="' + escapeAttr(p.file) + '">Download and load</button>';
-      panel.innerHTML = '<div class="name">' + escapeHtml(p.file) + '</div><div class="note">' + escapeHtml(p.why) + '</div><div style="margin:8px 0">' + fit + " · " + fmtGB(p.size_bytes) + '</div>' + btn;
+        ? '<button class="btn sm ghost" data-load-local="' + escapeAttr(p.local_path) + '">Load</button>'
+        : '<button class="btn sm ghost" data-dl-repo="' + escapeAttr(p.repo) + '" data-dl-file="' + escapeAttr(p.file) + '">Download and load</button>';
+      panel.innerHTML = offlineNote + '<div class="name">' + escapeHtml(p.file) + '</div><div class="note">' + escapeHtml(p.why) + '</div><div style="margin:8px 0">' + fit + " · " + fmtGB(p.size_bytes) + '</div>' + btn;
       panel.querySelector("[data-load-local]")?.addEventListener("click", async ev => {
         const path = ev.target.getAttribute("data-load-local");
         await j("/models/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model_path: path }) });
@@ -849,7 +1395,8 @@
         await hubDownload(ev.target.getAttribute("data-dl-repo"), ev.target.getAttribute("data-dl-file"));
       });
     } catch (e) {
-      panel.innerHTML = '<div class="note">' + escapeHtml(errText(e)) + "</div>";
+      panel.innerHTML = "";
+      renderFixLine(panel, errText(e), errFix(e));
     }
   }
 
@@ -864,8 +1411,10 @@
   async function sendTest() {
     const input = document.querySelector("#p-test .input");
     const reply = document.querySelector("#p-test .reply");
+    const testFix = document.querySelector("#test-fix");
     if (!input || !reply) return;
     reply.textContent = "…";
+    renderFixLine(testFix, "", null);
     const t0 = performance.now();
     try {
       const r = await fetch(API + "/v1/chat/completions", {
@@ -873,19 +1422,28 @@
         headers: { "Content-Type": "application/json", "X-Client-Name": "Janus Test" },
         body: JSON.stringify({ model: "local", messages: [{ role: "user", content: input.value }], stream: false })
       });
-      const data = await r.json();
+      const text = await r.text();
+      if (!r.ok) {
+        const parsed = parseApiBody(text);
+        reply.textContent = parsed.error;
+        renderFixLine(testFix, parsed.error, parsed.fix);
+        return;
+      }
+      const data = JSON.parse(text);
       reply.textContent = data.choices?.[0]?.message?.content || JSON.stringify(data);
+      renderFixLine(testFix, "", null);
       const ms = Math.round(performance.now() - t0);
       const kv = document.querySelector("#p-test .kv");
       if (kv) kv.innerHTML = '<div>Round trip<b>' + ms + " ms</b></div>";
       refreshRequestLog();
     } catch (e) {
-      reply.textContent = String(e);
+      reply.textContent = errText(e);
+      renderFixLine(testFix, errText(e), errFix(e));
     }
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    document.querySelector("#p-test .btn.primary")?.addEventListener("click", sendTest);
+    document.querySelector("#test-send")?.addEventListener("click", sendTest);
     document.querySelector("#hub-search")?.addEventListener("click", hubSearch);
     document.querySelector("#hub-q")?.addEventListener("keydown", e => { if (e.key === "Enter") hubSearch(); });
     document.querySelectorAll("[data-task-pick]").forEach(btn => {
@@ -925,10 +1483,72 @@
       refreshRequestLog();
     });
     wireSettingsEvents();
-    document.querySelector("#reload-model")?.addEventListener("click", async () => {
-      const path = settingsCache.JANUS_MODEL_PATH;
-      if (path) await j("/models/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model_path: path }) });
+    const stopDlg = document.querySelector("#stop-janus-dialog");
+    const openStopDlg = () => {
+      if (janusStopped) return;
+      if (stopDlg && typeof stopDlg.showModal === "function") {
+        stopDlg.returnValue = "";
+        stopDlg.showModal();
+      }
+    };
+    document.querySelector("#btn-stop-janus")?.addEventListener("click", openStopDlg);
+    document.querySelector("#btn-stop-janus-server")?.addEventListener("click", openStopDlg);
+    stopDlg?.addEventListener("close", async () => {
+      const choice = stopDlg.returnValue;
+      stopDlg.returnValue = "";
+      if (choice !== "stop") return;
+      try {
+        await j("/instance/quit", { method: "POST", headers: { "X-Janus-Quit": "1" } });
+        janusStopped = true;
+        while (pollTimers.length) clearInterval(pollTimers.pop());
+        const tag = document.querySelector("#top-server-tag");
+        if (tag) {
+          tag.classList.remove("live");
+          tag.innerHTML = '<i style="background:var(--bad)"></i>Stopped';
+        }
+        document.querySelector("#btn-stop-janus")?.setAttribute("disabled", "true");
+        document.querySelector("#btn-stop-janus-server")?.setAttribute("disabled", "true");
+        const bar = document.querySelector("#update-bar");
+        if (bar) {
+          bar.style.display = "flex";
+          setText("#update-bar-text", "Janus has stopped. You can close this tab.");
+          document.querySelector("#update-bar-open")?.style.setProperty("display", "none");
+          document.querySelector("#update-bar-dismiss")?.style.setProperty("display", "none");
+        }
+      } catch (e) {
+        alert(errText(e));
+      }
     });
+    document.querySelector("#reload-model")?.addEventListener("click", async () => {
+      const btn = document.querySelector("#reload-model");
+      let path = settingsCache.JANUS_MODEL_PATH || "";
+      if (!path) {
+        try {
+          const eng = await j("/engine/status");
+          path = eng.model_path || "";
+        } catch (_) {}
+      }
+      if (!path) {
+        alert("No model is currently loaded or selected.");
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = "Reloading…"; }
+      try {
+        await j("/models/load", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model_path: path, force: true })
+        });
+        await refreshTopBar();
+        await refreshModels();
+      } catch (e) {
+        alert(errText(e));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Reload model"; }
+      }
+    });
+    const reqTab = new URLSearchParams(location.search).get("tab") || location.hash.replace(/^#/, "");
+    if (reqTab && document.querySelector("#p-" + reqTab)) go(reqTab);
     refreshTopBar();
     refreshModels();
     refreshVersion();
@@ -938,10 +1558,12 @@
     refreshPeers();
     refreshSettingsForm();
     scanPC(false); // a first-run scan may already be going; show it and refresh the list when it ends
-    setInterval(refreshTopBar, 8000);
-    setInterval(refreshRequestLog, 4000);
-    setInterval(refreshPeers, 12000);
+    pollTimers.push(setInterval(() => { if (!janusStopped) refreshTopBar(); }, 8000));
+    refreshLive();
+    pollTimers.push(setInterval(() => { if (!janusStopped) refreshLive(); }, 1000));
+    pollTimers.push(setInterval(() => { if (!janusStopped) refreshRequestLog(); }, 4000));
+    pollTimers.push(setInterval(() => { if (!janusStopped) refreshPeers(); }, 12000));
     refreshDownloads();
-    setInterval(refreshDownloads, 1500);
+    pollTimers.push(setInterval(() => { if (!janusStopped) refreshDownloads(); }, 1500));
   });
 })();

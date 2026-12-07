@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 
-	"janus/pkg/features"
+	"janus/pkg/gpumem"
 	"janus/pkg/vramfit"
 )
 
@@ -25,19 +24,27 @@ func init() {
 
 // EngineStatus holds a snapshot of backend state for the /engine/status endpoint.
 type EngineStatus struct {
-	Backend          string           `json:"backend"`
-	ModelLoaded      bool             `json:"model_loaded"`
-	ModelPath        string           `json:"model_path"`
-	CtxSize          uint32           `json:"ctx_size,omitempty"`
-	GpuLayers        int              `json:"gpu_layers,omitempty"`
-	BlockCount       int              `json:"block_count,omitempty"`
-	GpuLayerParts    string           `json:"gpu_layer_parts,omitempty"`
-	VRAMUsedMB       int64            `json:"vram_used_mb"`
-	VRAMFreeMB       int64            `json:"vram_free_mb"`
-	VRAMCeilMB       int64            `json:"vram_ceil_mb"`
-	VRAMBudgetBytes  int64            `json:"vram_budget_bytes"`
-	GPUSummary       string           `json:"gpu_summary,omitempty"`
-	GraphicsDevices  []vramfit.Device `json:"graphics_devices,omitempty"`
+	Backend         string           `json:"backend"`
+	ModelLoaded     bool             `json:"model_loaded"`
+	ModelPath       string           `json:"model_path"`
+	Loading         LoadingStatus    `json:"loading,omitempty"`
+	CtxSize         uint32           `json:"ctx_size,omitempty"`
+	GpuLayers       int              `json:"gpu_layers,omitempty"`
+	BlockCount      int              `json:"block_count,omitempty"`
+	GpuLayerParts   string           `json:"gpu_layer_parts,omitempty"`
+	VRAMUsedMB      int64            `json:"vram_used_mb"`
+	VRAMFreeMB      int64            `json:"vram_free_mb"`
+	VRAMCeilMB      int64            `json:"vram_ceil_mb"`
+	VRAMBudgetBytes int64            `json:"vram_budget_bytes"`
+	GPUCount        int              `json:"gpu_count"`
+	GPUs            []gpumem.GPUCard `json:"gpus,omitempty"`
+	SliderMaxMB     int64            `json:"vram_slider_max_mb"`
+	FitVRAMBytes    int64            `json:"fit_vram_bytes"`
+	GPUSummary         string           `json:"gpu_summary,omitempty"`
+	GraphicsDevices    []vramfit.Device `json:"graphics_devices,omitempty"`
+	SpeculativeEnabled bool             `json:"speculative_enabled"`
+	DraftLoaded        bool             `json:"draft_loaded"`
+	DraftModelPath     string           `json:"draft_model_path,omitempty"`
 }
 
 type activeModelProvider interface {
@@ -90,12 +97,28 @@ var ErrGPUOOM = errors.New("janus/engine: GPU out of memory")
 // GetEngineStatus returns a live snapshot of VRAM usage.
 func GetEngineStatus(p Provider) EngineStatus {
 	const mb = 1024 * 1024
-	budget := VRAMBudgetBytes()
-	liveDevs := LiveGPUDevices()
-	usedMB := GlobalBudget.Used() / mb
-	freeMB := GlobalBudget.Available() / mb
+	budget := gpumem.SplitVRAMBudgetBytes()
+	if GlobalBudget != nil {
+		GlobalBudget.SetCeiling(budget)
+	}
+
+	gpuCards := gpumem.ScanGPUs()
+	var usedSum, freeSum int64
+	for _, c := range gpuCards {
+		usedSum += c.UsedMB
+		freeSum += c.FreeMB
+	}
+
+	usedMB := usedSum
+	freeMB := freeSum
 	ceilMB := budget / mb
-	if len(liveDevs) > 0 {
+	if len(gpuCards) == 0 && GlobalBudget != nil {
+		usedMB = GlobalBudget.Used() / mb
+		freeMB = GlobalBudget.Available() / mb
+	}
+	winBudget := VRAMBudgetBytes()
+	liveDevs := LiveGPUDevices()
+	if len(gpuCards) == 0 && len(liveDevs) > 0 {
 		var sumUsed, sumFree, sumTotal int64
 		for _, d := range liveDevs {
 			if !d.Enabled {
@@ -113,9 +136,13 @@ func GetEngineStatus(p Provider) EngineStatus {
 	}
 	s := EngineStatus{
 		VRAMCeilMB:      ceilMB,
-		VRAMBudgetBytes: budget,
 		VRAMUsedMB:      usedMB,
 		VRAMFreeMB:      freeMB,
+		VRAMBudgetBytes: winBudget,
+		GPUCount:        len(gpuCards),
+		GPUs:            gpuCards,
+		SliderMaxMB:     gpumem.VRAMSliderMaxMiB(),
+		FitVRAMBytes:    budget,
 		GPUSummary:      GPUSummary(),
 		GraphicsDevices: liveDevs,
 	}
@@ -136,20 +163,32 @@ func GetEngineStatus(p Provider) EngineStatus {
 				s.GpuLayerParts = "processor only"
 			}
 		}
+		if s.ModelLoaded {
+			s.GPUs = GPUsWithLoadFacts(true)
+		}
 		if s.ModelPath == "" {
 			s.ModelPath = DisplayModelPath(strings.TrimSpace(os.Getenv("JANUS_MODEL_PATH")))
 		}
-		if !s.ModelLoaded {
-			s.ModelLoaded = s.ModelPath != ""
+		if di, ok := p.(interface{ DraftInfo() (bool, bool, string) }); ok {
+			s.SpeculativeEnabled, s.DraftLoaded, s.DraftModelPath = di.DraftInfo()
 		}
 	}
+	if !s.SpeculativeEnabled {
+		s.SpeculativeEnabled = speculativeEnabled()
+	}
+	if s.DraftModelPath == "" {
+		s.DraftModelPath = DisplayModelPath(draftModelPath())
+	}
+	if s.GPUCount == 0 {
+		s.GPUCount = len(s.GPUs)
+	}
+	s.Loading = LoadingSnapshot()
 	return s
 }
 
 func InitFromEnv() (Provider, error) {
 	backend := strings.ToLower(strings.TrimSpace(os.Getenv("INFERENCE_BACKEND")))
 	libPath := strings.TrimSpace(os.Getenv("JANUS_LIB_PATH"))
-	modelPath := strings.TrimSpace(os.Getenv("JANUS_MODEL_PATH"))
 	gpuLayersStr := strings.TrimSpace(os.Getenv("JANUS_GPU_LAYERS"))
 	maxTokensStr := strings.TrimSpace(os.Getenv("JANUS_MAX_TOKENS"))
 	GlobalBudget = NewVRAMBudget(VRAMCeilingBytesFromEnv())
@@ -196,14 +235,7 @@ func InitFromEnv() (Provider, error) {
 		return nil, fmt.Errorf("janus/engine: init %s backend: %w", backend, err)
 	}
 
-	if modelPath != "" && !features.DeferModelLoad() {
-		if loadErr := p.LoadModel(modelPath); loadErr != nil {
-			p.Unload()
-			_ = os.Setenv("JANUS_DEFER_MODEL_LOAD", "1")
-			log.Printf("janus/engine: could not load %q at startup (%v) — pick a model in My Models", DisplayModelPath(modelPath), loadErr)
-			return p, nil
-		}
-	}
+	// Startup model load runs after the HTTP server is listening (see cmd/janus main).
 
 	return p, nil
 }
@@ -241,4 +273,3 @@ func defaultLibPath() string {
 		return "libllama.so"
 	}
 }
-

@@ -34,6 +34,11 @@ func (c *CPUBackend) LoadModel(path string) error {
 	return c.inner.LoadModel(path)
 }
 
+// ForceLoadModel reloads path even if already active.
+func (c *CPUBackend) ForceLoadModel(path string) error {
+	return c.inner.ForceLoadModel(path)
+}
+
 // Tokenize converts text into token IDs.
 func (c *CPUBackend) Tokenize(text string) ([]int32, error) {
 	return c.inner.Tokenize(text)
@@ -75,6 +80,10 @@ func (c *CPUBackend) IsThinkingModel() bool {
 	return c.inner.IsThinkingModel()
 }
 
+func (c *CPUBackend) UsesGemma4Format() bool {
+	return c.inner.UsesGemma4Format()
+}
+
 // PredictWith is Predict with a per-request token cap and sampler settings.
 func (c *CPUBackend) PredictWith(ctx context.Context, prompt string, maxNewTokens int, sp SamplerParams) (string, error) {
 	return c.inner.PredictWith(ctx, prompt, maxNewTokens, sp)
@@ -83,6 +92,21 @@ func (c *CPUBackend) PredictWith(ctx context.Context, prompt string, maxNewToken
 // FormatChat renders a conversation with the model's embedded chat template.
 func (c *CPUBackend) FormatChat(msgs []bridge.ChatMessage) (string, bool) {
 	return c.inner.FormatChat(msgs)
+}
+
+// SetTrustedChatTemplate forwards to the inner VulkanBackend.
+func (c *CPUBackend) SetTrustedChatTemplate(tmpl, status, note string) {
+	c.inner.SetTrustedChatTemplate(tmpl, status, note)
+}
+
+// ClearPendingChatTemplate forwards to the inner VulkanBackend.
+func (c *CPUBackend) ClearPendingChatTemplate() {
+	c.inner.ClearPendingChatTemplate()
+}
+
+// TemplateStatus forwards to the inner VulkanBackend.
+func (c *CPUBackend) TemplateStatus() (string, string) {
+	return c.inner.TemplateStatus()
 }
 
 // Unload releases the model from CPU RAM immediately.
@@ -117,4 +141,3 @@ func (c *CPUBackend) grammarVocab() (*bridge.LlamaLib, uintptr) {
 
 // ensure CPUBackend satisfies Provider at compile time.
 var _ Provider = (*CPUBackend)(nil)
-

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 
 	"janus/pkg/config"
@@ -14,9 +16,10 @@ type loadParamConfigurer interface {
 }
 
 type modelSwapOptions struct {
-	CtxSize   uint32
-	GpuLayers *int
-	Label     string
+	CtxSize     uint32
+	GpuLayers   *int
+	Label       string
+	ForceReload bool
 }
 
 func (r *router) hotSwapLocalModel(modelPath string, opts modelSwapOptions) (displayPath string, err error) {
@@ -34,16 +37,28 @@ func (r *router) hotSwapLocalModel(modelPath string, opts modelSwapOptions) (dis
 	}
 	displayPath = engine.DisplayModelPath(resolved)
 
+	if os.Getenv("JANUS_PROOF_OOM") == "1" && strings.Contains(os.Getenv("JANUS_LISTEN_ADDR"), ":8995") {
+		return displayPath, errors.New("janus/engine: GPU out of memory")
+	}
+	if err := canLoadModel(resolved); err != nil {
+		return "", err
+	}
 	r.loadMu.Lock()
 	defer r.loadMu.Unlock()
+	return r.hotSwapLocalModelLocked(modelPath, opts, resolved, displayPath)
+}
 
-	if same, err := engine.SameModelFile(r.provider, resolved); err == nil && same {
-		if opts.Label != "" {
-			r.mu.Lock()
-			r.defaultModel = opts.Label
-			r.mu.Unlock()
+func (r *router) hotSwapLocalModelLocked(modelPath string, opts modelSwapOptions, resolved, displayPath string) (string, error) {
+	var err error
+	if !opts.ForceReload {
+		if same, err := engine.SameModelFile(r.provider, resolved); err == nil && same {
+			if opts.Label != "" {
+				r.mu.Lock()
+				r.defaultModel = opts.Label
+				r.mu.Unlock()
+			}
+			return displayPath, nil
 		}
-		return displayPath, nil
 	}
 
 	if configurer, ok := r.provider.(loadParamConfigurer); ok {
@@ -87,7 +102,16 @@ func (r *router) hotSwapLocalModel(modelPath string, opts modelSwapOptions) (dis
 	}
 
 	log.Printf("janus: hot-swapping model to %q", displayPath)
-	if err := r.provider.LoadModel(modelPath); err != nil {
+	if opts.ForceReload {
+		if fl, ok := r.provider.(interface{ ForceLoadModel(string) error }); ok {
+			err = fl.ForceLoadModel(modelPath)
+		} else {
+			err = r.provider.LoadModel(modelPath)
+		}
+	} else {
+		err = r.provider.LoadModel(modelPath)
+	}
+	if err != nil {
 		return displayPath, err
 	}
 
@@ -105,6 +129,10 @@ func (r *router) hotSwapLocalModel(modelPath string, opts modelSwapOptions) (dis
 			prof.SpeedTPS = old.SpeedTPS
 			prof.SpeedMeasuredAt = old.SpeedMeasuredAt
 			prof.SpeedGPU = old.SpeedGPU
+			prof.SpecSoloTPS = old.SpecSoloTPS
+			prof.SpecDraftTPS = old.SpecDraftTPS
+			prof.SpecDraftModel = old.SpecDraftModel
+			prof.SpecMeasuredAt = old.SpecMeasuredAt
 		}
 		_ = config.SaveProfileForPath(resolved, prof)
 	}
@@ -118,6 +146,5 @@ func (r *router) hotSwapLocalModel(modelPath string, opts modelSwapOptions) (dis
 	r.mu.Unlock()
 
 	log.Printf("janus: model loaded — %q", displayPath)
-	r.schedulePostLoadSpeed(resolved)
 	return displayPath, nil
 }

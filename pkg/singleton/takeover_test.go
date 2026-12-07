@@ -19,6 +19,9 @@ func TestSameJanusFile(t *testing.T) {
 			t.Errorf("sameJanusFile(%q) = %v, want %v", other, got, want)
 		}
 	}
+	if !sameJanusFile("/home/user/.local/bin/janus-engine (deleted)", "/home/user/.local/bin/janus-engine") {
+		t.Error("expected Linux (deleted) binary path to match")
+	}
 }
 
 func TestShutdownRefusesBrowsersAndStrangers(t *testing.T) {

@@ -54,8 +54,7 @@ get_latest_release() {
 
 if [ "$SKIP_DOWNLOAD" = false ]; then
     if [ -z "$LLAMA_VERSION" ]; then
-        echo "Fetching latest llama.cpp release tag..."
-        LLAMA_VERSION="$(get_latest_release || echo 'b5000')"
+        LLAMA_VERSION="b13024"
     fi
     echo "Using llama.cpp $LLAMA_VERSION"
 fi
@@ -64,23 +63,23 @@ fi
 # 2. Download and extract Vulkan .so files
 # ---------------------------------------------------------------------------
 if [ "$SKIP_DOWNLOAD" = false ]; then
-    ZIP_NAME="llama-${LLAMA_VERSION}-bin-ubuntu-vulkan-x64.zip"
-    ZIP_URL="https://github.com/ggerganov/llama.cpp/releases/download/${LLAMA_VERSION}/${ZIP_NAME}"
-    ZIP_PATH="/tmp/${ZIP_NAME}"
+    TAR_NAME="llama-${LLAMA_VERSION}-bin-ubuntu-vulkan-x64.tar.gz"
+    TAR_URL="https://github.com/ggerganov/llama.cpp/releases/download/${LLAMA_VERSION}/${TAR_NAME}"
+    TAR_PATH="/tmp/${TAR_NAME}"
 
-    echo "Downloading ${ZIP_NAME}..."
-    curl -fL --progress-bar -o "$ZIP_PATH" "$ZIP_URL"
+    echo "Downloading ${TAR_NAME}..."
+    curl -fL --progress-bar -o "$TAR_PATH" "$TAR_URL"
 
     mkdir -p "$LIB_DIR"
 
     EXTRACT_DIR="/tmp/llama-extract-$$"
     mkdir -p "$EXTRACT_DIR"
-    unzip -q "$ZIP_PATH" -d "$EXTRACT_DIR"
+    tar -xzf "$TAR_PATH" -C "$EXTRACT_DIR"
 
-    # Copy all .so files regardless of sub-folder structure in the zip
-    find "$EXTRACT_DIR" -name "*.so" -exec cp {} "$LIB_DIR/" \;
+    # Copy libs and version symlinks (libggml.so.1, libllama.so.1, …).
+    find "$EXTRACT_DIR" \( -name '*.so' -o -name '*.so.*' \) -exec cp -a {} "$LIB_DIR/" \;
 
-    rm -rf "$EXTRACT_DIR" "$ZIP_PATH"
+    rm -rf "$EXTRACT_DIR" "$TAR_PATH"
 
     echo "Shared libraries extracted to $LIB_DIR:"
     ls -lh "$LIB_DIR"/*.so 2>/dev/null || echo "  (none found — check zip contents)"

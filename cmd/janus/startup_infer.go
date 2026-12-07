@@ -70,8 +70,30 @@ func startInferenceEngine() (engine.Provider, error) {
 		}
 	}
 	backend := normalizedInferenceBackend()
+	guardStartupModel(backend)
 	validateInferenceConfig(backend)
 	return engine.InitFromEnv()
+}
+
+// guardStartupModel — Claude's review 12-01: the model Janus loads at startup (often auto-picked from models\)
+// must pass the same safety check as a model loaded from the screen. If it's blocked, start with no model loaded.
+// Returns true when it stopped a model from loading.
+func guardStartupModel(backend string) bool {
+	p := strings.TrimSpace(os.Getenv("JANUS_MODEL_PATH"))
+	if p == "" || !wantsLocalInferenceBackend(backend) {
+		return false
+	}
+	resolved, err := engine.ResolveModelPath(p)
+	if err != nil {
+		return false
+	}
+	if err := canLoadModel(resolved); err != nil {
+		log.Printf("janus: startup model %q %v — not loading it; pick a model in My Models", engine.DisplayModelPath(resolved), err)
+		_ = os.Setenv("JANUS_MODEL_PATH", "")
+		_ = os.Setenv("JANUS_DEFER_MODEL_LOAD", "1")
+		return true
+	}
+	return false
 }
 
 func logInferenceStartup(backend string, provider engine.Provider, initErr error) {
@@ -102,6 +124,10 @@ func logInferenceStartup(backend string, provider engine.Provider, initErr error
 		}
 		if backend == "openrouter" {
 			log.Printf("janus: cloud inference ready [%s] — no local GGUF loaded (OpenRouter handles models)", name)
+			return
+		}
+		if strings.TrimSpace(os.Getenv("JANUS_MODEL_PATH")) != "" && !features.DeferModelLoad() {
+			log.Printf("janus: local engine ready [%s] — loading model from JANUS_MODEL_PATH in background", name)
 			return
 		}
 		log.Printf("janus: local engine ready [%s] — model loaded from JANUS_MODEL_PATH", name)

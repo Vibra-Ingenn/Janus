@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"janus/pkg/bridge"
@@ -36,24 +38,41 @@ type VulkanBackend struct {
 	temp float64
 	topP float64
 
-	lib          *bridge.LlamaLib
-	libPath      string
-	nGPULayers   int
+	lib            *bridge.LlamaLib
+	libPath        string
+	nGPULayers     int
 	gpuLayersFixed bool
-	maxNewTokens int    // 0 = unlimited (bounded only by context window)
-	nCtxSize     uint32 // context window size; 0 = use default (16384)
+	maxNewTokens   int    // 0 = unlimited (bounded only by context window)
+	nCtxSize       uint32 // context window size; 0 = use default (16384)
 
-	stateMu    sync.RWMutex
-	genMu      sync.Mutex
-	errMu      sync.Mutex
-	lastGenErr error
-	rawModel   uintptr
-	rawVocab   uintptr // llama_vocab* — needed by newer llama.cpp for tokenize
-	rawCtx     uintptr
-	loaded     bool
-	modelPath  string
-	chatTmpl   string // chat template from GGUF metadata ("" if none)
-	blockCount int    // transformer blocks from GGUF metadata (0 if unknown)
+	stateMu               sync.RWMutex
+	loadMu                sync.Mutex
+	genMu                 sync.Mutex
+	errMu                 sync.Mutex
+	lastGenErr            error
+	rawModel              uintptr
+	rawVocab              uintptr // llama_vocab* — needed by newer llama.cpp for tokenize
+	rawCtx                uintptr
+	loaded                bool
+	modelPath             string
+	chatTmpl              string // chat template used at inference (trusted or embedded)
+	templateStatus        string
+	templateNote          string
+	pendingChatTmpl       string // survives unloadLocked until applied after load
+	pendingTemplateStatus string
+	pendingTemplateNote   string
+	blockCount            int // transformer blocks from GGUF metadata (0 if unknown)
+
+	cachedPrompt []int32 // last request prompt tokens (KV may extend past this until trimmed)
+
+	draftModel         uintptr
+	draftCtx           uintptr
+	draftVocab         uintptr
+	draftLoaded        bool
+	draftPath          string
+	draftTokens        []int32
+	speculativeBypass  atomic.Bool
+	speculativeForceOn atomic.Bool
 }
 
 // SamplerParams controls token selection for a single generation call.
@@ -112,15 +131,62 @@ func (v *VulkanBackend) FormatChat(msgs []bridge.ChatMessage) (string, bool) {
 	if !v.loaded {
 		return "", false
 	}
-	return v.lib.ApplyChatTemplate(v.chatTmpl, msgs, true)
+	if IsGemma4ChatTemplate(v.chatTmpl) {
+		return FormatGemma4Chat(msgs, true, false), true
+	}
+	out, ok := v.lib.ApplyChatTemplate(v.chatTmpl, msgs, true)
+	if ok && out != "" {
+		return out, true
+	}
+	return "", false
+}
+
+// UsesGemma4Format reports whether the loaded model expects Gemma 4 turn/channel prompts.
+func (v *VulkanBackend) UsesGemma4Format() bool {
+	v.stateMu.RLock()
+	defer v.stateMu.RUnlock()
+	return IsGemma4ChatTemplate(v.chatTmpl)
+}
+
+// SetTrustedChatTemplate records the trusted template to apply after the next load (survives unloadLocked).
+func (v *VulkanBackend) SetTrustedChatTemplate(tmpl, status, note string) {
+	v.stateMu.Lock()
+	defer v.stateMu.Unlock()
+	v.setPendingChatTemplateLocked(tmpl, status, note)
+}
+
+// ClearPendingChatTemplate removes a prior trusted override when this load uses the file template.
+func (v *VulkanBackend) ClearPendingChatTemplate() {
+	v.stateMu.Lock()
+	defer v.stateMu.Unlock()
+	v.pendingChatTmpl = ""
+	v.pendingTemplateStatus = ""
+	v.pendingTemplateNote = ""
+}
+
+// ActiveChatTemplate returns the template body currently used for ApplyChatTemplate (for tests and diagnostics).
+func (v *VulkanBackend) ActiveChatTemplate() string {
+	v.stateMu.RLock()
+	defer v.stateMu.RUnlock()
+	return v.chatTmpl
+}
+
+// TemplateStatus returns the on-screen template status words for the loaded model.
+func (v *VulkanBackend) TemplateStatus() (status, note string) {
+	v.stateMu.RLock()
+	defer v.stateMu.RUnlock()
+	return v.templateStatus, v.templateNote
 }
 
 // IsThinkingModel reports whether the loaded model's chat template uses
-// <think>…</think> reasoning blocks (Qwen3.x, DeepSeek-R1 distills, etc.).
+// <think>…</think> or Gemma 4 channel thinking.
 func (v *VulkanBackend) IsThinkingModel() bool {
 	v.stateMu.RLock()
 	defer v.stateMu.RUnlock()
-	return strings.Contains(v.chatTmpl, "<think>")
+	if strings.Contains(v.chatTmpl, ThinkingBlockOpen) {
+		return true
+	}
+	return IsGemma4ChatTemplate(v.chatTmpl)
 }
 
 func (v *VulkanBackend) setLastGenErr(err error) {
@@ -242,102 +308,268 @@ func (v *VulkanBackend) ActiveGPULayers() int {
 	return v.nGPULayers
 }
 
+func contextSizesToTry(want uint32) []uint32 {
+	if want == 0 {
+		want = 8192
+	}
+	steps := []uint32{32768, 16384, 8192, 4096}
+	var tries []uint32
+	seen := map[uint32]bool{}
+	add := func(n uint32) {
+		if n > 0 && !seen[n] {
+			seen[n] = true
+			tries = append(tries, n)
+		}
+	}
+	add(want)
+	for _, s := range steps {
+		if s <= want {
+			add(s)
+		}
+	}
+	for _, s := range steps {
+		add(s)
+	}
+	return tries
+}
+
 func (v *VulkanBackend) LoadModel(path string) error {
+	return v.loadModel(path, false)
+}
+
+// ForceLoadModel reloads path even when it is already the active model,
+// picking up updated context, layer, warm-up, or speculative settings.
+func (v *VulkanBackend) ForceLoadModel(path string) error {
+	return v.loadModel(path, true)
+}
+
+func (v *VulkanBackend) loadModel(path string, force bool) error {
 	resolved, err := ResolveModelPath(path)
 	if err != nil {
 		return err
 	}
+	if BeforeLoadModel != nil {
+		if err := BeforeLoadModel(path, v); err != nil {
+			return err
+		}
+	}
 
+	v.loadMu.Lock()
+	defer v.loadMu.Unlock()
+
+	loadCancel.Store(false)
+	BeginModelLoad()
+	defer EndModelLoad()
+
+	var doWarmup bool
 	v.stateMu.Lock()
-	defer v.stateMu.Unlock()
-
-	if v.loaded && v.modelPath == resolved {
+	if !force && v.loaded && v.modelPath == resolved {
+		if v.rawModel != 0 {
+			v.refreshPendingTrustedTemplateLocked(resolved)
+			embedded := v.lib.ModelTemplate(v.rawModel)
+			v.applyChatTemplateChoiceLocked(embedded)
+		}
+		v.stateMu.Unlock()
 		log.Printf("engine: model %q is already loaded, skipping load", DisplayModelPath(resolved))
 		return nil
 	}
-
+	hadModel := v.loaded
+	v.stateMu.Unlock()
+	if hadModel {
+		v.drainInflightGeneration()
+	}
+	v.stateMu.Lock()
 	v.unloadLocked()
-
 	want := v.nCtxSize
-	if want == 0 {
-		want = 8192
-	}
-	tries := []uint32{want}
-	for _, smaller := range []uint32{8192, 4096} {
-		if smaller < want {
-			tries = append(tries, smaller)
-		}
-	}
-
+	tries := contextSizesToTry(want)
 	bc, _ := GGUFBlockCount(resolved)
-	v.blockCount = bc
-
 	startLayers := v.nGPULayers
-	err = v.tryLoadLocked(resolved, startLayers, tries)
-	if err == nil {
-		return nil
+	v.stateMu.Unlock()
+
+	fileBytes := int64(0)
+	if fi, statErr := os.Stat(resolved); statErr == nil {
+		fileBytes = fi.Size()
 	}
-	if !errors.Is(err, ErrGPUOOM) || v.gpuLayersFixed || startLayers == 0 {
+
+	tryOnce := func(layers int) error {
+		return v.tryLoadLocked(resolved, layers, tries, fileBytes)
+	}
+
+	err = tryOnce(startLayers)
+	if err == nil {
+		doWarmup = true
+		v.stateMu.Lock()
+		v.blockCount = bc
+		v.stateMu.Unlock()
+	} else if errors.Is(err, ErrLoadCancelled) {
+		return err
+	} else if !errors.Is(err, ErrGPUOOM) || v.gpuLayersFixed || startLayers == 0 {
 		if errors.Is(err, ErrGPUOOM) && !v.gpuLayersFixed {
 			log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
-			return v.tryLoadLocked(resolved, 0, []uint32{want})
+			err = tryOnce(0)
+			doWarmup = err == nil
 		}
-		return err
-	}
-
-	if bc <= 0 {
+	} else if bc <= 0 {
 		log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
-		return v.tryLoadLocked(resolved, 0, []uint32{want})
+		err = tryOnce(0)
+		doWarmup = err == nil
+	} else {
+		for _, pct := range []float64{0.75, 0.5, 0.25} {
+			if LoadCancelled() {
+				return ErrLoadCancelled
+			}
+			layers := int(float64(bc) * pct)
+			if layers < 1 {
+				continue
+			}
+			if layers >= bc {
+				layers = bc - 1
+			}
+			log.Printf("engine: trying %d of %d layers on the graphics card, the rest on the processor", layers, bc)
+			tryErr := tryOnce(layers)
+			if tryErr == nil {
+				err = nil
+				doWarmup = true
+				break
+			}
+			err = tryErr
+			if errors.Is(tryErr, ErrLoadCancelled) {
+				return tryErr
+			}
+			if !errors.Is(tryErr, ErrGPUOOM) {
+				break
+			}
+		}
+		if err != nil && errors.Is(err, ErrGPUOOM) {
+			log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
+			err = tryOnce(0)
+			doWarmup = err == nil
+		}
 	}
-
-	for _, pct := range []float64{0.75, 0.5, 0.25} {
-		layers := int(float64(bc) * pct)
-		if layers < 1 {
-			continue
-		}
-		if layers >= bc {
-			layers = bc - 1
-		}
-		log.Printf("engine: trying %d of %d layers on the graphics card, the rest on the processor", layers, bc)
-		tryErr := v.tryLoadLocked(resolved, layers, tries)
-		if tryErr == nil {
-			return nil
-		}
-		if !errors.Is(tryErr, ErrGPUOOM) {
-			return tryErr
-		}
+	if doWarmup {
+		v.stateMu.Lock()
+		v.blockCount = bc
+		v.stateMu.Unlock()
+		v.WarmupAfterLoad()
 	}
-	log.Printf("janus/engine: GPU out of memory loading %q — retrying on CPU", path)
-	return v.tryLoadLocked(resolved, 0, []uint32{want})
+	return err
 }
 
 // tryLoadLocked loads the weights once, then tries each context size in turn
 // (largest first) until one fits.
-func (v *VulkanBackend) tryLoadLocked(path string, nLayers int, ctxTries []uint32) error {
+func (v *VulkanBackend) tryLoadLocked(path string, nLayers int, ctxTries []uint32, fileBytes int64) error {
 	if v.lib == nil {
 		return ErrLibNotFound
 	}
+	if LoadCancelled() {
+		return ErrLoadCancelled
+	}
 
-	paramsBuf := v.lib.ModelParamsBuffer(nLayers)
-	paramsPtr := bridge.UnsafePtr(&paramsBuf)
+	stopMon := BeginTrackedLoad(path, fileBytes)
+	defer func() {
+		stopMon()
+		EndTrackedLoad()
+	}()
+
+	SetLoadStage("Reading model file…")
+	SetLoadProgress(5)
+
+	// Heap copies: a goroutine stack can move, which would leave C holding a stale address.
+	paramsBuf := bridge.HeapNew[[bridge.ModelParamsBufSize]byte]()
+	*paramsBuf = v.lib.ModelParamsBuffer(nLayers)
+	_ = PatchModelParamsProgress(paramsBuf, fileBytes)
+	paramsPtr := bridge.UnsafePtr(paramsBuf)
 
 	log.Printf("engine: loading model %q with nGPULayers=%d", path, nLayers)
+	bridge.TryLoadAllBackends(v.libPath)
+	if v.lib.BackendLoadAll != nil {
+		v.lib.BackendLoadAll()
+	}
+	logOff := janusLogPath()
+	logStart := logFileSize(logOff)
+	stderrLog := strings.TrimSpace(os.Getenv("JANUS_STDERR_LOG"))
+	stderrStart := logFileSize(stderrLog)
+	if stderrLog != "" {
+		RefreshVulkanDevicesFromLog(stderrLog)
+	}
+	RefreshVulkanDevicesFromLog(logOff)
 	model := v.lib.LoadModelFromFile(path, paramsPtr)
+	ParseLoadLogFile(logOff, logStart)
+	if stderrLog != "" {
+		ParseLoadLogFile(stderrLog, stderrStart)
+	}
+	SetLoadProgress(45)
 	runtime.KeepAlive(paramsBuf)
 
+	if LoadCancelled() {
+		if model != 0 {
+			v.lib.FreeModel(model)
+		}
+		return ErrLoadCancelled
+	}
+
 	if model == 0 {
-		return fmt.Errorf("this model file could not be opened — it may be corrupt or the wrong format for this build")
+		if LoadCancelled() {
+			return ErrLoadCancelled
+		}
+		return fmt.Errorf("this model file could not be opened — it may be corrupt or the wrong format for this build (%q)", path)
 	}
 	log.Printf("engine: model loaded OK (ptr=%x)", model)
+	v.stateMu.Lock()
+	embedded := v.lib.ModelTemplate(model)
+	v.refreshPendingTrustedTemplateLocked(path)
+	v.applyChatTemplateChoiceLocked(embedded)
+	v.stateMu.Unlock()
+	SetLoadStage("Building context cache…")
+	SetLoadProgress(60)
+
+	pl := LastLoadPlacement()
+	if pl.OffloadSummary != "" {
+		SetLoadStage("Placing layers on graphics cards…")
+		SetLoadLayerSummary(pl.OffloadSummary)
+	}
+	for _, b := range pl.DeviceBuffers {
+		SetLoadLayerSummary(b.Backend + " model buffer " + fmt.Sprintf("%.1f", b.ModelBufferMiB) + " MiB (from load log)")
+	}
 
 	var ctx uintptr
+	var pickedCtx uint32
 	for i, nCtx := range ctxTries {
-		ctxParams := v.lib.ContextDefaultParams(nCtx, runtime.NumCPU())
-		log.Printf("engine: creating context: n_ctx=%d n_threads=%d n_batch=%d", ctxParams.NCtx, ctxParams.NThreads, ctxParams.NBatch)
-		ctxParamsPtr := bridge.UnsafePtr(&ctxParams)
+		if LoadCancelled() {
+			v.lib.FreeModel(model)
+			return ErrLoadCancelled
+		}
+		ctxParams := bridge.HeapNew[bridge.LlamaContextParams]()
+		*ctxParams = v.lib.ContextDefaultParams(nCtx, runtime.NumCPU())
+		applyContextTune(ctxParams, path)
+		log.Printf("engine: creating context: n_ctx=%d n_threads=%d n_batch=%d n_ubatch=%d", ctxParams.NCtx, ctxParams.NThreads, ctxParams.NBatch, ctxParams.NUbatch)
+		ctxParamsPtr := bridge.UnsafePtr(ctxParams)
 		ctx = v.lib.NewContextWithModel(model, ctxParamsPtr)
 		runtime.KeepAlive(ctxParams)
 		if ctx != 0 {
+			v.stateMu.Lock()
+			v.rawModel = model
+			v.rawCtx = ctx
+			v.modelPath = path
+			v.nCtxSize = nCtx
+			v.loaded = true
+			if v.lib.ModelGetVocab != nil {
+				v.rawVocab = v.lib.ModelGetVocab(model)
+			}
+			v.stateMu.Unlock()
+			if err := v.verifyShortAnswerLocked(); err != nil {
+				log.Printf("engine: context %d failed short-answer check: %v", nCtx, err)
+				v.stateMu.Lock()
+				v.clearMemory()
+				v.lib.FreeContext(ctx)
+				ctx = 0
+				v.rawCtx = 0
+				v.rawModel = 0
+				v.loaded = false
+				v.stateMu.Unlock()
+				continue
+			}
+			pickedCtx = nCtx
 			if i > 0 {
 				log.Printf("janus/engine: %q fits with a %d context (asked for %d)", DisplayModelPath(path), nCtx, ctxTries[0])
 			}
@@ -348,29 +580,37 @@ func (v *VulkanBackend) tryLoadLocked(path string, nLayers int, ctxTries []uint3
 
 	if ctx == 0 {
 		v.lib.FreeModel(model)
+		// nLayers -1 means "all layers on the GPU", so anything but 0 used the card.
 		if nLayers != 0 {
-			return fmt.Errorf("graphics memory ran out while loading this model — try a smaller quant or fewer layers")
+			return fmt.Errorf("graphics memory ran out while loading this model — try a smaller quant or fewer layers: %w", ErrGPUOOM)
 		}
-		return fmt.Errorf("this model did not pass the start-up check — try another file or a smaller quant")
+		return fmt.Errorf("this model did not pass the start-up check — try another file or a smaller quant (llama_new_context_with_model returned NULL on CPU)")
 	}
-	log.Printf("engine: context created OK (ptr=%x)", ctx)
+	log.Printf("engine: context created OK (ptr=%x, n_ctx=%d)", ctx, pickedCtx)
 
+	v.stateMu.Lock()
 	v.rawModel = model
 	v.rawCtx = ctx
 	v.modelPath = path
-
-	// Newer llama.cpp (b5000+): tokenize takes llama_vocab* not llama_model*.
+	v.nCtxSize = pickedCtx
 	if v.lib.ModelGetVocab != nil {
 		v.rawVocab = v.lib.ModelGetVocab(model)
 		log.Printf("engine: model vocab handle = %x", v.rawVocab)
 	}
-
-	v.chatTmpl = v.lib.ModelTemplate(model)
-	if v.chatTmpl == "" {
-		log.Printf("engine: model has no embedded chat template — using fallback prompt format")
-	}
-
 	v.loaded = true
+	v.stateMu.Unlock()
+	SetLoadProgress(100)
+	SetLoadStage("Ready")
+	if speculativeEnabled() {
+		v.stateMu.Lock()
+		err := v.loadDraftLocked(nLayers)
+		v.stateMu.Unlock()
+		if err != nil {
+			log.Printf("janus/engine: draft model not loaded: %v", err)
+		}
+	}
+	rememberWarmPath(path)
+	WarmModelFile(path)
 
 	// Track VRAM usage in the global budget (weights + KV context estimate).
 	if fi, err := os.Stat(path); err == nil {
@@ -392,37 +632,7 @@ func (v *VulkanBackend) tryLoadLocked(path string, nLayers int, ctxTries []uint3
 func (v *VulkanBackend) Tokenize(text string) ([]int32, error) {
 	v.stateMu.RLock()
 	defer v.stateMu.RUnlock()
-
-	if !v.loaded {
-		return nil, ErrModelNotLoaded
-	}
-	if len(text) == 0 {
-		return []int32{}, nil
-	}
-
-	maxTokens := int32(len(text) + 16)
-	buf := make([]int32, maxTokens)
-
-	tokTarget := v.rawVocab
-	if tokTarget == 0 {
-		tokTarget = v.rawModel
-	}
-	n := v.lib.Tokenize(
-		tokTarget,
-		text,
-		int32(len(text)),
-		uintptr(unsafe.Pointer(&buf[0])),
-		maxTokens,
-		1, // add BOS
-		1, // parse special tokens (<|eot_id|>, <|im_end|>, …) as control tokens, not text
-	)
-	runtime.KeepAlive(buf)
-
-	if n < 0 {
-		return nil, fmt.Errorf("janus/engine: tokenize error code %d", n)
-	}
-
-	return buf[:n], nil
+	return v.tokenizeLocked(text)
 }
 
 // Generate streams decoded token strings into the returned channel.
@@ -473,12 +683,21 @@ func (v *VulkanBackend) GenerateWithInfo(ctx context.Context, tokens []int32, ma
 	ch := make(chan string, 64)
 	v.setLastGenErr(nil)
 
+	genWall := time.Now()
+	ctxMax := int(v.nCtxSize)
+	if ctxMax == 0 {
+		ctxMax = 8192
+	}
+	LiveGenBegin(len(tokens), ctxMax)
+
 	go func() {
 		defer v.stateMu.RUnlock()
 		defer close(ch)
 
 		finish := "length"
 		var generated []int32 // feeds the repetition penalty and usage counts
+		var decodeStart time.Time
+		var firstToken bool
 		if info != nil {
 			// Runs before close(ch), so readers see it once the channel is drained.
 			defer func() {
@@ -491,8 +710,8 @@ func (v *VulkanBackend) GenerateWithInfo(ctx context.Context, tokens []int32, ma
 		v.genMu.Lock()
 		defer v.genMu.Unlock()
 
-		// Clear memory (KV cache / recurrent state) so previous requests don't bleed.
-		v.clearMemory()
+		canReuse := sp.Grammar == ""
+		reuseOff := v.beginPromptReuseLocked(tokens, canReuse)
 
 		nCtx := int(v.lib.NCtx(v.rawCtx))
 
@@ -521,7 +740,8 @@ func (v *VulkanBackend) GenerateWithInfo(ctx context.Context, tokens []int32, ma
 		// --- Prefill pass ---
 		// Decode input tokens in n_batch-sized chunks to avoid
 		// GGML_ASSERT(n_tokens_all <= cparams.n_batch) on large prompts.
-		rc, lastChunk := v.chunkedPrefill(tokens)
+		rc, lastChunk := v.chunkedPrefill(tokens, reuseOff)
+		LiveGenAfterPrefill(len(tokens), time.Since(genWall))
 		if rc != 0 {
 			if bridge.IsOOMResult(rc) {
 				log.Printf("janus/engine: GPU OOM during prefill (rc=%d)", rc)
@@ -532,16 +752,21 @@ func (v *VulkanBackend) GenerateWithInfo(ctx context.Context, tokens []int32, ma
 			return
 		}
 
+		v.cachedPrompt = slices.Clone(tokens)
+
 		// --- Generation loop ---
 		pos := len(tokens)
-		pieceBuf := make([]byte, 32)
+		pieceBuf := make([]byte, pieceBufSize) // variable size => heap, never on a movable stack
 		// After chunked prefill, logits are at (lastChunkSize - 1) in the last batch.
 		// After single-token decode, logits are at batch index 0.
 		logitsIdx := int32(lastChunk - 1)
 
 		// String-based stop sequences (ChatML end-of-turn markers).
 		stopSeqs := []string{"<end_of_turn>", "<|im_end|>", "<|end|>", "<|eot_id|>"}
-		if strings.Contains(v.chatTmpl, "<|channel|>") {
+		switch {
+		case IsGemma4ChatTemplate(v.chatTmpl):
+			stopSeqs = []string{"<turn|>", "<|turn>user", "<|turn>system", "<|turn>model"}
+		case strings.Contains(v.chatTmpl, "<|channel|>"):
 			// gpt-oss ("harmony" format): <|end|> only closes the analysis (thinking)
 			// channel; the reply itself ends with <|return|>.
 			stopSeqs = []string{"<|return|>"}
@@ -562,12 +787,90 @@ func (v *VulkanBackend) GenerateWithInfo(ctx context.Context, tokens []int32, ma
 			defer v.lib.SamplerFree(samplerChain)
 		}
 
+		emitToken := func(best int32) bool {
+			if (v.lib.TokenIsEOG != nil && v.lib.TokenIsEOG(vocabTarget, best)) ||
+				best == eosToken || (eotToken >= 0 && best == eotToken) {
+				log.Printf("engine: generate: stop token at pos=%d (generated %d tokens)", pos, pos-len(tokens))
+				finish = "stop"
+				return false
+			}
+			n := v.lib.TokenToPiece(
+				vocabTarget, best,
+				uintptr(unsafe.Pointer(&pieceBuf[0])),
+				int32(len(pieceBuf)),
+				0, 0,
+			)
+			if n < 0 {
+				pieceBuf = make([]byte, -n+1)
+				n = v.lib.TokenToPiece(
+					vocabTarget, best,
+					uintptr(unsafe.Pointer(&pieceBuf[0])),
+					int32(len(pieceBuf)),
+					0, 0,
+				)
+			}
+			runtime.KeepAlive(pieceBuf)
+			if n > 0 {
+				if !firstToken {
+					firstToken = true
+					decodeStart = time.Now()
+					LiveGenFirstToken(time.Since(genWall))
+				}
+				if !decodeStart.IsZero() {
+					LiveGenTick(len(generated), time.Since(decodeStart))
+					LiveSetContextUsed(len(tokens) + len(generated))
+				}
+				piece := string(pieceBuf[:n])
+				recentBuf.WriteString(piece)
+				if recentBuf.Len() > recentBufCap {
+					s := recentBuf.String()
+					recentBuf.Reset()
+					recentBuf.WriteString(s[len(s)-recentBufCap:])
+				}
+				recent := recentBuf.String()
+				for _, ss := range stopSeqs {
+					if strings.Contains(recent, ss) {
+						log.Printf("engine: generate: stop %q at pos=%d (generated %d tokens)", ss, pos, pos-len(tokens))
+						finish = "stop"
+						return false
+					}
+				}
+				select {
+				case ch <- piece:
+				case <-ctx.Done():
+					return false
+				}
+			}
+			return true
+		}
+
 	genLoop:
 		for pos < stopPos {
 			select {
 			case <-ctx.Done():
 				return
 			default:
+			}
+
+			if (speculativeEnabled() || v.speculativeForceOn.Load()) && !v.speculativeBypass.Load() && v.draftLoaded && sp.Temp <= 0.05 && sp.Grammar == "" && samplerChain == 0 {
+				prefix := append(slices.Clone(tokens), generated...)
+				acc, np, nidx, serr := v.speculativeStep(pos, stopPos, vocabTarget, eosToken, eotToken, prefix, logitsIdx)
+				if serr == nil && len(acc) > 0 {
+					for _, best := range acc {
+						generated = append(generated, best)
+						if !emitToken(best) {
+							generated = generated[:len(generated)-1]
+							break genLoop
+						}
+						if !decodeStart.IsZero() {
+							LiveGenTick(len(generated), time.Since(decodeStart))
+							LiveSetContextUsed(len(tokens) + len(generated))
+						}
+					}
+					logitsIdx = nidx
+					pos = np
+					continue
+				}
 			}
 
 			// Get logits for the token that had logits enabled in the last batch.
@@ -588,63 +891,15 @@ func (v *VulkanBackend) GenerateWithInfo(ctx context.Context, tokens []int32, ma
 				runtime.KeepAlive(logits)
 			}
 			generated = append(generated, best)
-
-			// Universal end-of-generation check: is_eog catches EVERY stop token
-			// for this model (EOS, EOT, <|eot_id|>, <end_of_turn>, harmony end
-			// tokens, etc.). Relying only on TokenEOS/TokenEOT misses model-
-			// specific end tokens and causes runaway/looping generation. Fall
-			// back to the explicit EOS/EOT comparison on older builds.
 			if (v.lib.TokenIsEOG != nil && v.lib.TokenIsEOG(vocabTarget, best)) ||
 				best == eosToken || (eotToken >= 0 && best == eotToken) {
-				log.Printf("engine: generate: stop token at pos=%d (generated %d tokens)", pos, pos-len(tokens))
-				generated = generated[:len(generated)-1] // the stop token isn't output
+				generated = generated[:len(generated)-1]
 				finish = "stop"
 				break
 			}
-
-			// Detokenize the selected token to a UTF-8 string piece.
-			n := v.lib.TokenToPiece(
-				vocabTarget, best,
-				uintptr(unsafe.Pointer(&pieceBuf[0])),
-				int32(len(pieceBuf)),
-				0, 0,
-			)
-			if n < 0 {
-				// Buffer was too small — grow and retry once.
-				pieceBuf = make([]byte, -n+1)
-				n = v.lib.TokenToPiece(
-					vocabTarget, best,
-					uintptr(unsafe.Pointer(&pieceBuf[0])),
-					int32(len(pieceBuf)),
-					0, 0,
-				)
-			}
-			runtime.KeepAlive(pieceBuf)
-
-			if n > 0 {
-				piece := string(pieceBuf[:n])
-
-				// Check string-based stop sequences.
-				recentBuf.WriteString(piece)
-				if recentBuf.Len() > recentBufCap {
-					s := recentBuf.String()
-					recentBuf.Reset()
-					recentBuf.WriteString(s[len(s)-recentBufCap:])
-				}
-				recent := recentBuf.String()
-				for _, ss := range stopSeqs {
-					if strings.Contains(recent, ss) {
-						log.Printf("engine: generate: stop %q at pos=%d (generated %d tokens)", ss, pos, pos-len(tokens))
-						finish = "stop"
-						break genLoop
-					}
-				}
-
-				select {
-				case ch <- piece:
-				case <-ctx.Done():
-					return
-				}
+			if !emitToken(best) {
+				generated = generated[:len(generated)-1]
+				break
 			}
 
 			// Decode the next single token to advance the KV cache.
@@ -661,7 +916,13 @@ func (v *VulkanBackend) GenerateWithInfo(ctx context.Context, tokens []int32, ma
 			}
 			logitsIdx = 0 // single-token batch: logits at index 0
 			pos++
+			if !decodeStart.IsZero() {
+				LiveGenTick(len(generated), time.Since(decodeStart))
+				LiveSetContextUsed(len(tokens) + len(generated))
+			}
 		}
+		LiveGenEnd(len(tokens), len(generated))
+		v.trimCacheToPromptLocked(len(tokens))
 	}()
 
 	return ch, nil
@@ -756,9 +1017,20 @@ func cleanOutput(s string) string {
 // Blocks until any in-progress Generate call completes.
 // Safe to call multiple times.
 func (v *VulkanBackend) Unload() {
+	RequestLoadCancel()
+	v.drainInflightGeneration()
+	v.loadMu.Lock()
+	defer v.loadMu.Unlock()
 	v.stateMu.Lock()
 	defer v.stateMu.Unlock()
 	v.unloadLocked()
+}
+
+// drainInflightGeneration waits until any in-flight Generate or warmup call
+// that holds genMu has finished, so unload does not free a live context.
+func (v *VulkanBackend) drainInflightGeneration() {
+	v.genMu.Lock()
+	v.genMu.Unlock()
 }
 
 // clearMemory resets the model's memory module between requests.
@@ -776,6 +1048,7 @@ func (v *VulkanBackend) clearMemory() {
 }
 
 func (v *VulkanBackend) unloadLocked() {
+	v.unloadDraftLocked()
 	if v.rawCtx != 0 {
 		v.clearMemory()
 		v.lib.FreeContext(v.rawCtx)
@@ -787,8 +1060,11 @@ func (v *VulkanBackend) unloadLocked() {
 	}
 	v.rawVocab = 0
 	v.chatTmpl = ""
+	v.templateStatus = ""
+	v.templateNote = ""
 	v.loaded = false
 	v.modelPath = ""
+	v.invalidatePromptCacheLocked()
 	GlobalBudget.Release("vulkan-primary")
 }
 
@@ -806,23 +1082,50 @@ var _ Provider = (*VulkanBackend)(nil)
 // Only the *last* chunk requests logits (computeLast=true).
 // Returns (decode return code, size of the last chunk).
 // The logits index after prefill is lastChunkSize-1, NOT len(tokens)-1.
-func (v *VulkanBackend) chunkedPrefill(tokens []int32) (int32, int) {
+func (v *VulkanBackend) chunkedPrefill(tokens []int32, reuseCount int) (int32, int) {
 	nBatch := int(v.lib.ContextDefaultParams(0, 1).NBatch)
 	if nBatch <= 0 {
 		nBatch = 512
 	}
 
+	tail := tokens
+	posBase := int32(0)
+	if reuseCount > 0 {
+		if reuseCount >= len(tokens) {
+			if len(tokens) == 0 {
+				return 0, 0
+			}
+			// Entire prompt is already in KV; drop the last position and re-decode that
+			// token so logits match the cached prefix (re-decode at an existing slot fails).
+			promptLen := len(tokens)
+			mem := v.memoryHandle()
+			if v.lib.MemorySeqRm != nil && mem != 0 {
+				_ = v.lib.MemorySeqRm(mem, seqIDMain, int32(promptLen-1), -1)
+			}
+			last := tokens[promptLen-1:]
+			b := newBatch(last, int32(promptLen-1), true)
+			rc := v.lib.Decode(v.rawCtx, b.ptr())
+			runtime.KeepAlive(b)
+			if rc != 0 {
+				return rc, 1
+			}
+			return 0, 1
+		}
+		tail = tokens[reuseCount:]
+		posBase = int32(reuseCount)
+	}
+
 	lastChunkSize := 0
-	for off := 0; off < len(tokens); off += nBatch {
+	for off := 0; off < len(tail); off += nBatch {
 		end := off + nBatch
 		isLast := false
-		if end >= len(tokens) {
-			end = len(tokens)
+		if end >= len(tail) {
+			end = len(tail)
 			isLast = true
 		}
-		chunk := tokens[off:end]
+		chunk := tail[off:end]
 		lastChunkSize = len(chunk)
-		b := newBatch(chunk, int32(off), isLast)
+		b := newBatch(chunk, posBase+int32(off), isLast)
 		rc := v.lib.Decode(v.rawCtx, b.ptr())
 		runtime.KeepAlive(b)
 		if rc != 0 {
@@ -830,6 +1133,35 @@ func (v *VulkanBackend) chunkedPrefill(tokens []int32) (int32, int) {
 		}
 	}
 	return 0, lastChunkSize
+}
+
+func newBatchAllLogits(tokens []int32, startPos int32) *batchState {
+	n := len(tokens)
+	bs := &batchState{
+		tokens:  make([]int32, n),
+		pos:     make([]int32, n),
+		nSeqID:  make([]int32, n),
+		seqIDs:  make([]uintptr, n),
+		seqID0:  []int32{0},
+		logitsB: make([]int8, n),
+	}
+	copy(bs.tokens, tokens)
+	seqID0Ptr := uintptr(unsafe.Pointer(&bs.seqID0[0]))
+	for i := 0; i < n; i++ {
+		bs.pos[i] = startPos + int32(i)
+		bs.nSeqID[i] = 1
+		bs.seqIDs[i] = seqID0Ptr
+		bs.logitsB[i] = 1
+	}
+	bs.batch = bridge.LlamaBatch{
+		NTokens: int32(n),
+		Token:   uintptr(unsafe.Pointer(&bs.tokens[0])),
+		Pos:     uintptr(unsafe.Pointer(&bs.pos[0])),
+		NSeqID:  uintptr(unsafe.Pointer(&bs.nSeqID[0])),
+		SeqID:   uintptr(unsafe.Pointer(&bs.seqIDs[0])),
+		Logits:  uintptr(unsafe.Pointer(&bs.logitsB[0])),
+	}
+	return bs
 }
 
 // ---------------------------------------------------------------------------
@@ -1001,3 +1333,8 @@ func sampleLogits(logits []float32, sp SamplerParams, recent []int32) int32 {
 	}
 	return probs[0].id
 }
+
+// pieceBufSize is a variable, not a constant, so make() puts the buffer on the heap:
+// a constant-size buffer can live on the goroutine stack, which Go may move while C
+// still holds its address.
+var pieceBufSize = 32

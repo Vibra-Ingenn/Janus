@@ -24,6 +24,15 @@ type ModelProfile struct {
 	SpeedTPS        float64 `json:"speed_tps,omitempty"`
 	SpeedMeasuredAt string  `json:"speed_measured_at,omitempty"`
 	SpeedGPU        string  `json:"speed_gpu,omitempty"`
+	NUbatch         uint32  `json:"n_ubatch,omitempty"`
+	KVTypeK         *int32  `json:"kv_type_k,omitempty"`
+	KVTypeV         *int32  `json:"kv_type_v,omitempty"`
+	FlashAttn       *int32  `json:"flash_attn,omitempty"`
+	AutotuneNote    string  `json:"autotune_note,omitempty"`
+	SpecSoloTPS     float64 `json:"spec_solo_tps,omitempty"`
+	SpecDraftTPS    float64 `json:"spec_draft_tps,omitempty"`
+	SpecDraftModel  string  `json:"spec_draft_model,omitempty"`
+	SpecMeasuredAt  string  `json:"spec_measured_at,omitempty"`
 }
 
 type modelSettingsDoc struct {
@@ -144,6 +153,22 @@ func TouchProfileSpeed(resolvedPath string, tps float64, gpuName string) error {
 		p.SpeedTPS = tps
 		p.SpeedMeasuredAt = time.Now().UTC().Format(time.RFC3339)
 		p.SpeedGPU = gpuName
+		doc.Profiles[resolvedPath] = p
+		return nil
+	})
+}
+
+// TouchProfileSpecSpeed records measured speculative decoding solo vs draft tok/s.
+func TouchProfileSpecSpeed(resolvedPath, draftPath string, soloTPS, draftTPS float64) error {
+	return withDoc(func(doc *modelSettingsDoc) error {
+		if doc.Profiles == nil {
+			doc.Profiles = map[string]ModelProfile{}
+		}
+		p := doc.Profiles[resolvedPath]
+		p.SpecSoloTPS = soloTPS
+		p.SpecDraftTPS = draftTPS
+		p.SpecDraftModel = draftPath
+		p.SpecMeasuredAt = time.Now().UTC().Format(time.RFC3339)
 		doc.Profiles[resolvedPath] = p
 		return nil
 	})

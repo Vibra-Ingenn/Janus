@@ -31,13 +31,17 @@ func (r *router) handle_models_recommended(w http.ResponseWriter, req *http.Requ
 	for _, m := range local {
 		byName[strings.ToLower(m.Name)] = m.Path
 	}
+	offline := false
 	for _, p := range picks {
 		name, _ := p["file"].(string)
 		if path, ok := byName[strings.ToLower(name)]; ok {
 			p["local_path"] = path
 		}
+		if v, _ := p["offline_fallback"].(bool); v {
+			offline = true
+		}
 	}
-	write_json(w, http.StatusOK, map[string]any{"task": task, "picks": picks})
+	write_json(w, http.StatusOK, map[string]any{"task": task, "picks": picks, "offline_fallback": offline})
 }
 
 func measureSpeedAfterLoadEnabled() bool {

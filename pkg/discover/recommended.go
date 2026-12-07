@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"janus/pkg/hfhub"
+	"janus/pkg/singleton"
 )
 
 //go:embed recommended.json
@@ -18,10 +19,10 @@ var embeddedRecommended []byte
 
 // RecommendedEntry is one curated model for a task category.
 type RecommendedEntry struct {
-	Repo   string `json:"repo"`
-	File   string `json:"file"`
+	Repo   string  `json:"repo"`
+	File   string  `json:"file"`
 	SizeGB float64 `json:"size_gb"`
-	Why    string `json:"why"`
+	Why    string  `json:"why"`
 }
 
 type recommendedFile struct {
@@ -29,18 +30,23 @@ type recommendedFile struct {
 	Tasks     map[string][]RecommendedEntry `json:"tasks"`
 }
 
-// LoadRecommended reads embedded recommended.json, with optional override next to the exe or in pkg/discover.
+// LoadRecommended reads embedded recommended.json, with optional overrides:
+// next to the exe, the source tree, then the install root.
 func LoadRecommended() (recommendedFile, error) {
 	var out recommendedFile
-	var raw []byte
+	var paths []string
 	if exe, err := os.Executable(); err == nil {
-		if b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "recommended.json")); err == nil {
-			raw = b
-		}
+		paths = append(paths, filepath.Join(filepath.Dir(exe), "recommended.json"))
 	}
-	if raw == nil {
-		if b, err := os.ReadFile(filepath.Join("pkg", "discover", "recommended.json")); err == nil {
+	paths = append(paths, filepath.Join("pkg", "discover", "recommended.json"))
+	if root := singleton.InstallRoot(); root != "" {
+		paths = append(paths, filepath.Join(root, "pkg", "discover", "recommended.json"))
+	}
+	var raw []byte
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil {
 			raw = b
+			break
 		}
 	}
 	if raw == nil && len(embeddedRecommended) > 0 {
@@ -58,6 +64,22 @@ func LoadRecommended() (recommendedFile, error) {
 	return out, nil
 }
 
+func entryFromCatalog(e RecommendedEntry, doc recommendedFile, vramBytes int64, offline bool) map[string]any {
+	size := int64(e.SizeGB * 1024 * 1024 * 1024)
+	row := map[string]any{
+		"repo":       e.Repo,
+		"file":       e.File,
+		"size_bytes": size,
+		"fit":        hfhub.Fit(size, vramBytes),
+		"why":        e.Why,
+		"checked_at": doc.CheckedAt,
+	}
+	if offline {
+		row["offline_fallback"] = true
+	}
+	return row
+}
+
 // ValidatedPick returns live-checked entries for a task, sorted best fit first.
 func ValidatedPick(ctx context.Context, task string, vramBytes int64) ([]map[string]any, error) {
 	doc, err := LoadRecommended()
@@ -73,6 +95,7 @@ func ValidatedPick(ctx context.Context, task string, vramBytes int64) ([]map[str
 	for _, e := range list {
 		files, err := hfhub.Files(ctx, e.Repo, vramBytes)
 		if err != nil {
+			out = append(out, entryFromCatalog(e, doc, vramBytes, true))
 			continue
 		}
 		var match *hfhub.File
@@ -83,16 +106,17 @@ func ValidatedPick(ctx context.Context, task string, vramBytes int64) ([]map[str
 			}
 		}
 		if match == nil {
+			out = append(out, entryFromCatalog(e, doc, vramBytes, true))
 			continue
 		}
 		out = append(out, map[string]any{
-			"repo":        e.Repo,
-			"file":        match.Name,
-			"size_bytes":  match.Size,
-			"fit":         match.Fit,
-			"best":        match.Best,
-			"why":         e.Why,
-			"checked_at":  doc.CheckedAt,
+			"repo":       e.Repo,
+			"file":       match.Name,
+			"size_bytes": match.Size,
+			"fit":        match.Fit,
+			"best":       match.Best,
+			"why":        e.Why,
+			"checked_at": doc.CheckedAt,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

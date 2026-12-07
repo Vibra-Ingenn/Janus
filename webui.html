@@ -7,18 +7,20 @@
 <style>
   :root {
     /* Colours: Linear's dark theme (linear.app, read 2026-11-02). */
-    --bg: #08090a;
-    --bg-2: #0f1011;
-    --bg-3: #141516;
-    --bg-hover: #1c1c1f;
+    --bg: #111112;
+    --bg-2: #161718;
+    --bg-3: #161718;
+    --bg-hover: #232425;
     --bg-active: #26282e;
-    --line: #23252a;
-    --line-2: #34343a;
-    --text: #f7f8f8;
+    --line: #272727;
+    --line-2: #2c2c2c;
+    --line-focus: #3a3a3a;
+    --text: #f5f6f6;
+    --text-head: #f7f8f8;
     --text-2: #8a8f98;
     --text-3: #62666d;
-    --accent: #34343a;
-    --accent-soft: #141516;
+    --accent: #7170ff;
+    --accent-soft: rgba(113,112,255,0.14);
     --ok: #27a644;
     --warn: #f0bf00;
     --bad: #eb5757;
@@ -26,6 +28,8 @@
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; overflow-x: hidden; max-width: 100vw; }
+  body.shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  #update-bar { display: none; flex: none; width: 100%; flex-wrap: wrap; box-sizing: border-box; }
   @font-face {
     font-family: "Inter Variable";
     font-style: normal;
@@ -40,28 +44,32 @@
     -webkit-font-smoothing: antialiased;
     letter-spacing: -0.005em;
   }
-  body.shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-  #update-bar { display: none; flex: none; width: 100%; flex-wrap: wrap; }
-  .app { display: grid; grid-template-columns: 220px 1fr; grid-template-rows: 48px 1fr; flex: 1; min-height: 0; width: 100%; }
+  .app { display: grid; grid-template-columns: 220px 1fr; grid-template-rows: 48px 1fr; flex: 1; min-height: 0; width: 100%; height: 100%; }
 
   /* Top bar */
   .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 0 16px;
          border-bottom: 1px solid var(--line); background: var(--bg); }
-  .brand { display: flex; align-items: center; gap: 10px; width: 188px; font-weight: 600; font-size: 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; width: 188px; font-weight: 600; font-size: 14px; color: var(--text-head); }
   .mark { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center;
           background: linear-gradient(135deg, #2a2d3a, #15161b); border: 1px solid var(--line-2); }
   .mark svg { width: 13px; height: 13px; }
   .model-pill { display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 12px;
-                border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg-2); cursor: pointer; }
+                border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); cursor: pointer;
+                min-width: 0; flex: 1 1 auto; max-width: min(62vw, 700px); overflow: hidden; }
+  .model-pill > * { flex: 0 0 auto; }
+  .model-pill .model-name { flex: 0 1 auto; min-width: 60px; }
+  .model-pill .meta { white-space: nowrap; }
+  @media (max-width: 1240px) { .model-pill .pill-kind { display: none; } .model-pill .bar { width: 48px; } }
+  .model-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
   .model-pill:hover { background: var(--bg-hover); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(39,166,68,0.18); }
-  .model-name { font-weight: 500; }
   .sep { width: 1px; height: 14px; background: var(--line-2); }
   .meta { color: var(--text-2); font-family: var(--mono); font-size: 12px; }
   .vram { display: flex; align-items: center; gap: 8px; }
   .bar { width: 90px; height: 4px; border-radius: 2px; background: var(--line-2); overflow: hidden; }
   .bar > i { display: block; height: 100%; background: var(--text-2); }
-  .top-right { margin-left: auto; display: flex; align-items: center; gap: 14px; color: var(--text-2); font-size: 12px; }
+  .top-right { margin-left: auto; display: flex; align-items: center; gap: 14px; color: var(--text-2); font-size: 12px;
+               flex-shrink: 0; white-space: nowrap; }
   .endpoint { font-family: var(--mono); padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); }
 
   /* Sidebar */
@@ -70,7 +78,7 @@
          color: var(--text-2); cursor: pointer; user-select: none; }
   .nav svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.6; }
   .nav:hover { background: var(--bg-hover); color: var(--text); }
-  .nav.on { background: var(--bg-3); color: var(--text); }
+  .nav.on { background: var(--bg-hover); color: var(--text); }
   .nav .count { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--text-3); }
   .side-foot { margin-top: auto; padding: 10px; color: var(--text-3); font-size: 11px; line-height: 1.6; }
 
@@ -79,24 +87,25 @@
   .page { display: none; padding: 24px 28px 40px; max-width: 1180px; }
   .page.on { display: block; }
   .head { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 18px; }
-  h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }
+  h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; color: var(--text-head); }
   .sub { color: var(--text-2); margin-top: 2px; }
   .head .actions { margin-left: auto; display: flex; gap: 8px; }
-  .btn { height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid transparent; background: transparent;
+  .btn { height: 30px; padding: 0 12px; border-radius: 6px; border: none; background: transparent;
          color: var(--text-2); font: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-         transition: background 120ms ease, color 120ms ease, border-color 120ms ease; }
-  .btn:hover { background: var(--bg-hover); border-color: var(--line-2); color: var(--text); }
-  .btn:active { background: var(--bg-active); color: #fff; }
-  .btn.primary { background: var(--bg-3); border-color: var(--line-2); color: var(--text); }
-  .btn.primary:hover { background: var(--bg-hover); border-color: #4a4b52; color: #fff; }
-  .btn.primary:active { background: var(--bg-active); color: #fff; }
-  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
-  .btn.ghost:hover { color: var(--text); background: var(--bg-hover); border-color: var(--line-2); }
-  .btn.ghost:active { background: var(--bg-active); color: #fff; }
+         transition: background 120ms ease, color 120ms ease; }
+  .btn:hover, .btn:focus-visible { background: var(--bg-hover); color: var(--text); outline: none; }
+  .btn:disabled, .btn[disabled] { opacity: 0.4; cursor: default; }
+  .btn:disabled:hover, .btn[disabled]:hover { background: transparent; color: var(--text-2); }
+  .btn.primary { background: transparent; color: var(--text-2); }
+  .btn.primary:hover, .btn.primary:focus-visible { background: var(--bg-hover); color: var(--text); filter: none; }
+  .btn.ghost { background: transparent; border: none; color: var(--text-2); }
+  .btn.ghost:hover, .btn.ghost:focus-visible { color: var(--text); background: var(--bg-hover); }
+  tbody tr:hover .btn.ghost { color: var(--text-2); }
+  tbody tr:hover .btn.ghost:hover { color: var(--text); }
   .btn.sm { height: 26px; padding: 0 10px; font-size: 12px; }
-  .input { height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--bg-2);
-           color: var(--text); font: inherit; outline: none; }
-  .input:focus { border-color: var(--text-2); box-shadow: 0 0 0 1px var(--line-2); }
+  .input { height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-2);
+           color: var(--text); font: inherit; outline: none; transition: border-color 120ms ease; }
+  .input:focus { border-color: var(--line-focus); box-shadow: none; }
 
   /* Stats row */
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--line);
@@ -105,6 +114,28 @@
   .stat .k { color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
   .stat .v { font-size: 20px; font-weight: 600; margin-top: 4px; font-family: var(--mono); letter-spacing: -0.02em; }
   .stat .v small { font-size: 12px; color: var(--text-2); font-weight: 400; }
+  .stat .v .gpu-line { display: flex; align-items: center; gap: 8px; font-size: 11px; margin-top: 6px; flex-wrap: wrap; }
+  .stat .v .gpu-line .gpu-nm { color: var(--text-2); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stat .v .gpu-line .gpu-num { font-family: var(--mono); }
+  .bar.sm { width: 72px; height: 3px; }
+  .live-panel { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); padding: 12px 14px; margin-bottom: 16px; }
+  .live-panel.busy { border-color: var(--line-2); }
+  .live-block { margin-bottom: 12px; }
+  .live-block:last-child { margin-bottom: 0; }
+  .live-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); margin-bottom: 6px; }
+  .live-title.ok { color: var(--ok); }
+  .live-title.warn { color: var(--warn); }
+  .live-stage { color: var(--accent); font-weight: 500; margin-bottom: 4px; }
+  .live-detail { color: var(--text-2); font-size: 12px; margin-bottom: 6px; word-break: break-word; }
+  .live-bar { margin: 6px 0; }
+  .live-gpu { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 0; flex-wrap: wrap; }
+  .live-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; font-size: 12px; color: var(--text-2); }
+  .live-grid b { display: block; color: var(--text); font-family: var(--mono); font-weight: 600; margin-top: 2px; }
+  .live-req { width: 100%; font-size: 11px; }
+  .live-req td { padding: 4px 6px; border: none; }
+  @media (max-width: 520px) {
+    .live-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
 
   /* Tables */
   .panel { border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); overflow: hidden; }
@@ -120,9 +151,14 @@
   tbody tr:hover td { background: rgba(255,255,255,0.015); }
   .mono { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
   .name { font-weight: 500; }
-  .path { color: var(--text-3); font-size: 11.5px; font-family: var(--mono); }
+  .path { color: var(--text-3); font-size: 11.5px; font-family: var(--mono); word-break: break-all; overflow-wrap: anywhere; }
+  .fit-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+  .fit-label i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .fit-label.ok i { background: var(--ok); }
+  .fit-label.warn i { background: var(--warn); }
+  .fit-label.bad i { background: var(--bad); }
   .tag { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 10px;
-         font-size: 11.5px; border: 1px solid var(--line-2); color: var(--text-2); }
+         font-size: 11.5px; border: 1px solid var(--line); color: var(--text-2); }
   .tag i { width: 6px; height: 6px; border-radius: 50%; }
   .tag.ok i { background: var(--ok); } .tag.warn i { background: var(--warn); } .tag.bad i { background: var(--bad); }
   .tag.live { border-color: rgba(39,166,68,0.4); color: var(--ok); }
@@ -135,42 +171,79 @@
   .field:last-child { border-bottom: none; }
   .field .lab { font-weight: 500; }
   .field .help { color: var(--text-3); font-size: 12px; margin-top: 2px; font-weight: 400; }
-  .ctl { display: flex; align-items: center; gap: 10px; }
+  .ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   input[type=range] { -webkit-appearance: none; appearance: none; width: 220px; height: 4px; border-radius: 2px; background: var(--line-2); outline: none; }
   input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--text); border: 3px solid var(--bg-2); box-shadow: 0 0 0 1px var(--line-2); cursor: pointer; }
   .val { font-family: var(--mono); font-size: 12px; color: var(--text); min-width: 64px; }
   .switch { width: 30px; height: 18px; border-radius: 9px; background: var(--line-2); position: relative; cursor: pointer; flex: none; }
   .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-2); transition: .15s; }
-  .switch.on { background: var(--text-2); }
-  .switch.on::after { left: 14px; background: var(--bg); }
+  .switch.on { background: var(--accent); }
+  .switch.on::after { left: 14px; background: #fff; }
+  .switch.disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+  .input:disabled, select.input:disabled, input[type=range]:disabled { opacity: 0.55; cursor: not-allowed; }
   select.input { padding-right: 28px; }
   .note { color: var(--text-3); font-size: 12px; }
   .warnline { color: var(--warn); font-size: 12px; }
+  .env-badge { border-color: rgba(240,191,0,0.45); color: var(--warn); }
+  .spec-speed { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
+  dialog.janus-dialog {
+    margin: auto;
+    max-width: min(420px, calc(100vw - 24px));
+    width: 100%;
+    border: 1px solid var(--line-2);
+    border-radius: 10px;
+    background: var(--bg-2);
+    color: var(--text);
+    padding: 18px 20px;
+  }
+  dialog.janus-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+  dialog.janus-dialog:modal { overscroll-behavior: contain; }
+  dialog.janus-dialog h1 { font-size: 16px; margin-bottom: 8px; }
+  dialog.janus-dialog p { color: var(--text-2); font-size: 13px; margin-bottom: 16px; }
+  dialog.janus-dialog .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  dialog.janus-dialog .btn.danger { background: rgba(235,87,87,0.16); color: var(--bad); }
+  dialog.janus-dialog .btn.danger:hover, dialog.janus-dialog .btn.danger:focus-visible { background: rgba(235,87,87,0.28); color: #fff; }
 
   /* Code + log */
   .code { font-family: var(--mono); font-size: 12px; background: var(--bg); border: 1px solid var(--line);
-          border-radius: 8px; padding: 12px 14px; color: var(--text-2); white-space: pre; overflow-x: auto; }
+          border-radius: 8px; padding: 12px 14px; color: var(--text-2); white-space: pre; overflow-x: auto; min-width: 0; max-width: 100%; }
   .code b { color: var(--text); font-weight: 500; }
   .tabs { display: flex; gap: 2px; padding: 8px 10px 0; border-bottom: 1px solid var(--line); }
-  .tab { padding: 6px 10px; color: var(--text-2); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
-  .tab.on { color: var(--text); border-color: var(--text-2); }
+  .tab { padding: 6px 10px; color: var(--text-2); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
+         border-radius: 6px; transition: background 120ms ease, color 120ms ease; }
+  .tab.on { color: var(--text); border-color: transparent; background: var(--bg-hover); }
   .log td { padding: 7px 14px; font-family: var(--mono); font-size: 12px; color: var(--text-2); }
   .log td.c { color: var(--text); }
   .progress { height: 4px; border-radius: 2px; background: var(--line-2); overflow: hidden; width: 140px; }
-  .progress i { display: block; height: 100%; background: var(--text-2); }
+  .progress i { display: block; height: 100%; background: var(--accent); }
   .reply { border: 1px solid var(--line); border-radius: 8px; padding: 14px; background: var(--bg); color: var(--text); min-height: 80px; }
   .kv { display: flex; gap: 18px; margin-top: 10px; }
   .kv div { color: var(--text-3); font-size: 12px; } .kv b { color: var(--text); font-family: var(--mono); font-weight: 500; margin-left: 6px; }
   .section-title { color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin: 22px 0 8px; }
 
   @media (max-width: 800px) {
-    .app { grid-template-columns: 1fr; grid-template-rows: 48px auto 1fr; }
-    .side { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--line); padding: 6px; }
+    .app { grid-template-columns: 1fr; grid-template-rows: auto auto auto; height: auto; min-height: 0; }
+    .top { grid-column: 1; grid-row: 1; }
+    .side { grid-column: 1; grid-row: 2; flex: none; }
+    main { grid-column: 1; grid-row: 3; min-height: 0; align-self: start; height: auto; }
+    .side { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--line); padding: 6px; flex-wrap: nowrap; }
+    .side .section-title, .side #tools-list { display: none; }
     .side-foot, .brand span, .top-right .endpoint, .vram { display: none; }
+    #p-discover .discover-search-row { flex-direction: column !important; align-items: stretch; }
+    #p-discover .discover-search-row .input,
+    #p-discover .discover-search-row select { width: 100% !important; max-width: 100%; flex: none !important; }
+    .live-panel:has(.live-idle) { margin-bottom: 12px; padding: 10px 12px; }
     .brand { width: auto; }
-    .page { padding: 16px; }
+    .page { padding: 16px 10px; width: 100%; max-width: 100%; box-sizing: border-box; overflow-x: hidden; }
+    main { width: 100%; max-width: 100%; box-sizing: border-box; }
+    .name { word-break: break-all; overflow-wrap: anywhere; min-width: 0; }
     .stats { grid-template-columns: repeat(2, 1fr); }
-    .grid2 { grid-template-columns: 1fr; }
+    .grid2 { grid-template-columns: minmax(0, 1fr); }
+    .stack { min-width: 0; }
     .field { grid-template-columns: 1fr; }
     .hide-sm { display: none; }
     .head { flex-direction: column; align-items: stretch; }
@@ -180,21 +253,71 @@
     .model-pill .meta, .model-pill .sep { display: none; }
     .model-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .top-right .tag { white-space: nowrap; }
-    .panel { overflow-x: auto; }
+    .panel { overflow-x: hidden; max-width: 100%; }
+    main { overflow-x: hidden; }
     .ctl { flex-wrap: wrap; }
     input[type=range] { width: 100%; max-width: 260px; }
     .nav { flex: none; white-space: nowrap; }
     .nav .count { display: none; }
+    #p-models .panel > table thead { display: none; }
+    #p-models .panel > table,
+    #p-models .panel > table tbody { display: block; width: 100%; }
+    #p-models .panel {
+      width: 100%;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    #p-models .panel > table tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "model model" "fits load";
+      gap: 6px 10px;
+      padding: 10px 10px;
+      border-bottom: 1px solid var(--line);
+      box-sizing: border-box;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+    }
+    #p-models .panel > table tbody td {
+      display: block;
+      border-bottom: none;
+      padding: 0;
+    }
+    #p-models .panel > table tbody td:first-child { grid-area: model; min-width: 0; max-width: 100%; }
+    #p-models .panel > table tbody td.hide-sm { display: none; }
+    #p-models .panel > table tbody td:nth-child(3) { grid-area: fits; align-self: center; }
+    #p-models .panel > table tbody td:nth-child(4) { grid-area: load; justify-self: end; align-self: center; }
+    #p-models .row-actions { justify-content: flex-end; }
+    #p-discover .panel table,
+    #p-server .panel table,
+    #p-settings .panel table { table-layout: fixed; width: 100%; max-width: 100%; }
+    #p-discover .panel td,
+    #p-server .panel td,
+    #p-settings .panel td { word-break: break-all; overflow-wrap: anywhere; min-width: 0; }
+    #p-server .code { white-space: pre-wrap; word-break: break-all; max-width: 100%; }
+    #p-server table.log,
+    #p-server table.log tbody,
+    #p-server table.log tr,
+    #p-server table.log td { display: block; width: 100%; max-width: 100%; box-sizing: border-box; }
+    #p-server table.log td { padding: 6px 10px; border-bottom: 1px solid var(--line); }
+    .field .ctl { max-width: 100%; }
+    .ctl .input, .ctl select.input { max-width: 100%; }
+    .top { padding: 0 10px; gap: 8px; max-width: 100vw; box-sizing: border-box; }
+    .top-right { gap: 6px; }
+    #btn-stop-janus { padding: 0 8px; font-size: 12px; }
+    .side { max-width: 100vw; box-sizing: border-box; }
   }
 </style>
 </head>
 <body class="shell">
-<div id="update-bar" style="background:var(--accent-soft);color:var(--text);padding:8px 16px;font-size:13px;gap:12px;align-items:center;justify-content:center;display:flex;box-sizing:border-box">
+<div id="update-bar" style="background:var(--accent-soft);color:var(--text);padding:8px 16px;font-size:13px;gap:12px;align-items:center;justify-content:center;display:none;box-sizing:border-box">
   <span id="update-bar-text" style="flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis" title=""></span>
   <button class="btn sm primary" id="update-bar-open">See what's new</button>
   <button class="btn sm ghost" id="update-bar-dismiss">Dismiss</button>
 </div>
 <div class="app">
+
   <header class="top">
     <div class="brand">
       <div class="mark"><svg viewBox="0 0 16 16" fill="none" stroke="#f4f5f5" stroke-width="1.6"><path d="M8 2v12M3 5c0 4 2 6 5 6M13 5c0 4-2 6-5 6"/></svg></div>
@@ -204,15 +327,16 @@
       <span class="dot"></span>
       <span class="model-name">No model loaded</span>
       <span class="meta">—</span>
-      <span class="sep"></span>
-      <span class="meta">GPU · Vulkan</span>
+      <span class="sep pill-kind"></span>
+      <span class="meta pill-kind">GPU · Vulkan</span>
       <span class="sep"></span>
       <span class="vram"><span class="meta">VRAM 5.9 / 12.0 GB</span><span class="bar"><i style="width:49%"></i></span></span>
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="#8b8f98" stroke-width="1.8"><path d="M4 6l4 4 4-4"/></svg>
     </div>
     <div class="top-right">
-      <span><span class="tag live"><i style="background:var(--ok)"></i>Server running</span></span>
+      <span><span class="tag live" id="top-server-tag"><i style="background:var(--ok)"></i>Server running</span></span>
       <span class="endpoint">127.0.0.1:8990/v1</span>
+      <button type="button" class="btn sm ghost" id="btn-stop-janus" title="Stop the Janus server process completely">Stop Janus</button>
     </div>
   </header>
 
@@ -235,9 +359,10 @@
         <div><h1>My Models</h1><div class="sub">Every model file found on this PC. Load one and any app can use it.</div></div>
         <div class="actions">
           <input class="input" placeholder="Filter models" style="width:200px">
+          <button class="btn" id="models-check" title="Re-check every local model file for poisoned templates and hidden data">Check models</button>
           <button class="btn" id="models-scan-pc">Scan this PC</button>
           <button class="btn" id="models-add-folder">Add a folder</button>
-          <button class="btn primary" onclick="go('discover')">Get more models</button>
+          <button class="btn" onclick="go('discover')">Get more models</button>
         </div>
       </div>
 
@@ -247,6 +372,9 @@
         <div class="stat"><div class="k">Graphics memory</div><div class="v" id="stat-vram">—</div></div>
         <div class="stat"><div class="k">Requests (this session)</div><div class="v" id="stat-requests">—</div></div>
       </div>
+
+      <div class="live-panel" id="live-panel-models" aria-live="polite"></div>
+      <div id="models-fix" class="note" style="margin:0 0 12px;min-height:0"></div>
 
       <div class="panel">
         <div class="panel-head"><span class="title">Models</span><span class="hint" id="scan-status"></span></div>
@@ -270,10 +398,10 @@
         <button class="btn sm" data-task-pick="reading">Reading documents</button>
       </div>
       <div id="task-pick-panel" class="panel" style="display:none;margin-bottom:16px;padding:12px 14px"></div>
-      <div style="display:flex;gap:8px;margin-bottom:16px">
-        <input class="input" id="hub-q" placeholder="Search models, e.g. qwen, llama, gemma" style="flex:1">
+      <div class="discover-search-row" style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
+        <input class="input" id="hub-q" placeholder="Search models, e.g. qwen, llama, gemma" style="flex:1;min-width:0">
         <select class="input" id="hub-sort"><option value="downloads">Most downloaded</option><option value="newest">Newest</option><option value="likes">Most liked</option></select>
-        <button class="btn primary" id="hub-search">Search</button>
+        <button class="btn" id="hub-search">Search</button>
       </div>
       <div class="grid2">
         <div class="panel">
@@ -298,8 +426,11 @@
     <section class="page" id="p-server">
       <div class="head">
         <div><h1>Server</h1><div class="sub">Point any app at this address. It works like the OpenAI API, but runs on your PC.</div></div>
-              </div>
-      <p class="note" style="margin-bottom:16px">To stop Janus, close its window (closing the tab keeps it running for your apps).</p>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+        <p class="note">Closing this tab keeps Janus running for your apps. Use Stop Janus to close it completely.</p>
+        <button type="button" class="btn sm" id="btn-stop-janus-server" title="Stop the Janus server process completely">Stop Janus</button>
+      </div>
       <div class="grid2">
         <div class="stack">
           <div class="panel">
@@ -315,9 +446,9 @@
         </div>
         <div class="stack">
           <div class="panel">
-            <div class="field"><div class="lab">Port<div class="help">Applies on next restart</div></div><div class="ctl"><input class="input" id="set-port" value="8990" style="width:90px"></div></div>
-            <div class="field"><div class="lab">Share on my home network<div class="help">Other PCs at home can use these models (next restart)</div></div><div class="ctl"><div class="switch" id="set-bind-lan"></div><span class="warnline">Off by default — only turn on if you trust your home network.</span></div></div>
-            <div class="field"><div class="lab">Require a password<div class="help">Uses one admin password (next restart)</div></div><div class="ctl"><div class="switch" id="set-auth"></div><input class="input" id="set-auth-password" type="password" placeholder="Admin password" style="width:200px;display:none"></div></div>
+            <div class="field" data-setting-key="JANUS_LISTEN_ADDR"><div class="lab">Port<div class="help">Applies on next restart</div></div><div class="ctl"><input class="input" id="set-port" value="8990" style="width:90px"></div></div>
+            <div class="field" data-setting-key="JANUS_BIND_LAN"><div class="lab">Share on my home network<div class="help">Other PCs at home can use these models (next restart)</div></div><div class="ctl"><div class="switch" id="set-bind-lan"></div><span class="warnline">Off by default — only turn on if you trust your home network.</span></div></div>
+            <div class="field" data-setting-key="JANUS_AUTH"><div class="lab">Require a password<div class="help">Uses one admin password (next restart)</div></div><div class="ctl"><div class="switch" id="set-auth"></div><input class="input" id="set-auth-password" type="password" placeholder="Admin password" style="width:200px;display:none"></div></div>
           </div>
         </div>
       </div>
@@ -334,12 +465,14 @@
     <!-- TEST -->
     <section class="page" id="p-test">
       <div class="head"><div><h1>Test</h1><div class="sub">Send one prompt to check a setting worked. Real use happens in your own apps.</div></div></div>
+      <div class="live-panel" id="live-panel-test" aria-live="polite"></div>
       <div class="panel" style="padding:16px">
         <div style="display:flex;gap:8px">
           <input class="input" placeholder="Say hello in five words." value="Say hello in five words." style="flex:1">
-          <button class="btn primary">Send test</button>
+          <button class="btn" id="test-send">Send test</button>
         </div>
         <div class="section-title">Reply</div>
+        <div id="test-fix" style="margin-bottom:8px"></div>
         <div class="reply note">Press Send test to check the loaded model answers.</div>
         <div class="kv"></div>
       </div>
@@ -349,49 +482,64 @@
     <section class="page" id="p-settings">
       <div class="head">
         <div><h1>Settings</h1><div class="sub">Everything Janus can do. Saved on this PC. No files to edit.</div></div>
-        <div class="actions"><button class="btn" id="reload-model">Reload model</button></div>
+        <div class="actions"><button type="button" class="btn" id="reload-model" title="Reload the active model so loading and decoding changes take effect">Reload model</button></div>
       </div>
 
       <div class="section-title">Loading</div>
       <div class="panel">
-        <div class="field"><div class="lab">Load at start-up<div class="help">Which model Janus loads when it starts</div></div><div class="ctl"><select class="input" id="set-defer-load" style="width:280px"><option value="0">Last used</option><option value="1">None — wait for an app</option></select><span class="note">applies on next restart</span></div></div>
-        <div class="field"><div class="lab">Run on<div class="help">Graphics card is much faster</div></div><div class="ctl"><select class="input" id="set-backend" style="width:280px"><option value="vulkan">Graphics card (Vulkan)</option><option value="cpu">CPU only</option><option value="ollama">Ollama</option></select><span class="note">applies on next restart</span></div></div>
-        <div class="field"><div class="lab">Layers on the graphics card<div class="help">More = faster; fewer = less graphics memory</div></div><div class="ctl"><input type="range" id="set-gpu-layers" min="-1" max="99" value="99"><span class="val" id="set-gpu-layers-val">all</span><span class="note">applies on next load</span></div></div>
-        <div class="field"><div class="lab">Graphics memory budget</div><div class="ctl"><input type="range" id="set-vram-ceiling" min="2048" max="24576" step="256" value="12083"><span class="val" id="set-vram-ceiling-val">11.8 GB</span><span class="note">live for discovery</span></div></div>
-        <div class="field"><div class="lab">Context length<div class="help">How much text the model sees at once</div></div><div class="ctl"><input type="range" id="set-ctx" min="0" max="6" value="2"><span class="val" id="set-ctx-val">8,192</span><span class="note">applies on next load</span></div></div>
-        <div class="field"><div class="lab">Chat template</div><div class="ctl"><select class="input" id="set-prompt-format" style="width:200px"><option value="">Auto (from the model)</option><option value="chatml">ChatML</option><option value="llama2">Llama 2</option><option value="alpaca">Alpaca</option></select><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">Show thinking<div class="help">For models that think before answering</div></div><div class="ctl"><div class="switch" id="set-think"></div><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_AUTO"><div class="lab">Auto-detect backend at start-up<div class="help">Automatically picks local models, Ollama, or cloud keys when none is pinned</div></div><div class="ctl"><div class="switch on" id="set-auto" title="JANUS_AUTO: Automatically detect available local models, Ollama, or API keys when Janus starts"></div><span class="note">applies on next restart</span></div></div>
+        <div class="field" data-setting-key="JANUS_DEFER_MODEL_LOAD"><div class="lab">Load at start-up<div class="help">Which model Janus loads when it starts</div></div><div class="ctl"><select class="input" id="set-defer-load" style="width:280px" title="JANUS_DEFER_MODEL_LOAD: Load the last model automatically or wait for an app"><option value="0">Last used</option><option value="1">None — wait for an app</option></select><span class="note">applies on next restart</span></div></div>
+        <div class="field" data-setting-key="INFERENCE_BACKEND"><div class="lab">Run on<div class="help">Graphics card is much faster</div></div><div class="ctl"><select class="input" id="set-backend" style="width:280px" title="INFERENCE_BACKEND: Which hardware or backend runs inference"><option value="vulkan">Graphics card (Vulkan)</option><option value="cpu">CPU only</option><option value="ollama">Ollama</option></select><span class="note">applies on next restart</span></div></div>
+        <div class="field" data-setting-key="JANUS_GPU_LAYERS"><div class="lab">Layers on the graphics card<div class="help">More = faster; fewer = less graphics memory</div></div><div class="ctl"><input type="range" id="set-gpu-layers" min="-1" max="99" value="99" title="JANUS_GPU_LAYERS: Number of model layers placed in GPU VRAM"><span class="val" id="set-gpu-layers-val">all</span><span class="note">applies on next load</span></div></div>
+        <div class="field" data-setting-key="JANUS_VRAM_CEILING_MB"><div class="lab">Graphics memory budget</div><div class="ctl"><input type="range" id="set-vram-ceiling" min="2048" max="24576" step="256" value="12083" title="JANUS_VRAM_CEILING_MB: VRAM ceiling used for model fit badges"><span class="val" id="set-vram-ceiling-val">11.8 GB</span><span class="note">live for discovery</span></div></div>
+        <div class="field" data-setting-key="JANUS_CTX_SIZE"><div class="lab">Context length<div class="help">How much text the model sees at once</div></div><div class="ctl"><input type="range" id="set-ctx" min="0" max="6" value="2" title="JANUS_CTX_SIZE: Context window size in tokens"><span class="val" id="set-ctx-val">8,192</span><span class="note">applies on next load</span></div></div>
+        <div class="field" data-setting-key="JANUS_PROMPT_FORMAT"><div class="lab">Chat template</div><div class="ctl"><select class="input" id="set-prompt-format" style="width:200px" title="JANUS_PROMPT_FORMAT: Override how chat messages are formatted"><option value="">Auto (from the model)</option><option value="chatml">ChatML</option><option value="llama2">Llama 2</option><option value="alpaca">Alpaca</option></select><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_THINK"><div class="lab">Show thinking<div class="help">For models that think before answering</div></div><div class="ctl"><div class="switch" id="set-think" title="JANUS_THINK: Allow reasoning models to output thinking steps"></div><span class="note">live</span></div></div>
+      </div>
+
+      <div class="section-title">Speed and decoding</div>
+      <div class="panel">
+        <div class="field" data-setting-key="JANUS_SPECULATIVE"><div class="lab">Speculative decoding<div class="help">Uses a smaller draft model to guess tokens ahead for faster greedy answers</div></div><div class="ctl"><div class="switch" id="set-speculative" title="JANUS_SPECULATIVE: Draft ahead with a smaller model and verify on the main model (applies at temperature <= 0.05)"></div><span class="note">applies on next load</span></div></div>
+        <div class="field" data-setting-key="JANUS_DRAFT_MODEL"><div class="lab">Draft model<div class="help">Pick a smaller model from the same family as your main model</div></div><div class="ctl"><select class="input" id="set-draft-model" style="width:280px" title="JANUS_DRAFT_MODEL: Smaller GGUF model used to propose draft tokens"><option value="">None selected</option></select><span class="note">applies on next load</span></div></div>
+        <div class="field"><div class="lab">Speculative speed<div class="help">Measures the same prompt without and with the draft model on the loaded model</div></div><div class="ctl"><button type="button" class="btn sm" id="btn-spec-bench" title="Run the same greedy prompt without and with the draft model to measure real tokens per second">Measure before / after</button><span class="spec-speed" id="spec-speed-readout">Not measured yet</span></div></div>
+        <div class="field" data-setting-key="JANUS_PROMPT_CACHE"><div class="lab">Prompt cache<div class="help">Reuses recent prompt context so repeated prefixes answer faster</div></div><div class="ctl"><div class="switch on" id="set-prompt-cache" title="JANUS_PROMPT_CACHE: Keep the KV cache prefix when prompts share the same start"></div><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_WARM_MODELS"><div class="lab">Keep recent models warm in RAM<div class="help">Pre-reads loaded model files into system memory cache for faster reloads</div></div><div class="ctl"><div class="switch on" id="set-warm-models" title="JANUS_WARM_MODELS: Pre-read GGUF files into OS page cache when free RAM allows"></div><span class="note">applies on next load</span></div></div>
+        <div class="field" data-setting-key="JANUS_N_UBATCH"><div class="lab">Prompt batch size (advanced)<div class="help">Prompt tokens processed per GPU micro-batch during prefill</div></div><div class="ctl"><select class="input" id="set-n-ubatch" style="width:200px" title="JANUS_N_UBATCH: Micro-batch size for prompt evaluation (Auto leaves engine default 512)"><option value="">Auto (512)</option><option value="256">256</option><option value="512">512</option><option value="1024">1024</option><option value="2048">2048</option></select><span class="note">applies on next load</span></div></div>
       </div>
 
       <div class="section-title">Answers (defaults; apps can override)</div>
       <div class="panel">
-        <div class="field"><div class="lab">Max reply length</div><div class="ctl"><input type="range" id="set-max-tokens" min="0" max="7" value="4"><span class="val" id="set-max-tokens-val">4,096 tokens</span><span class="note">live default</span></div></div>
-        <div class="field"><div class="lab">Repeat penalty</div><div class="ctl"><input type="range" id="set-repeat-penalty" min="100" max="150" value="110"><span class="val" id="set-repeat-penalty-val">1.10</span><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">Repeat window</div><div class="ctl"><input type="range" id="set-repeat-last-n" min="0" max="512" value="64"><span class="val" id="set-repeat-last-n-val">64 tokens</span><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_MAX_TOKENS"><div class="lab">Max reply length</div><div class="ctl"><input type="range" id="set-max-tokens" min="0" max="7" value="4" title="JANUS_MAX_TOKENS: Default maximum output tokens"><span class="val" id="set-max-tokens-val">4,096 tokens</span><span class="note">live default</span></div></div>
+        <div class="field" data-setting-key="JANUS_THINKING_MAX_TOKENS"><div class="lab">Thinking token budget<div class="help">Token limit for thinking models when an app omits max_tokens</div></div><div class="ctl"><select class="input" id="set-thinking-max-tokens" style="width:200px" title="JANUS_THINKING_MAX_TOKENS: Token cap applied to thinking models when max_tokens is omitted"><option value="">Default (512)</option><option value="256">256 tokens</option><option value="512">512 tokens</option><option value="1024">1,024 tokens</option><option value="2048">2,048 tokens</option><option value="4096">4,096 tokens</option><option value="8192">8,192 tokens</option></select><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_REPEAT_PENALTY"><div class="lab">Repeat penalty</div><div class="ctl"><input type="range" id="set-repeat-penalty" min="100" max="150" value="110" title="JANUS_REPEAT_PENALTY: Penalize recently repeated tokens"><span class="val" id="set-repeat-penalty-val">1.10</span><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_REPEAT_LAST_N"><div class="lab">Repeat window</div><div class="ctl"><input type="range" id="set-repeat-last-n" min="0" max="512" value="64" title="JANUS_REPEAT_LAST_N: How many recent tokens the repeat penalty checks"><span class="val" id="set-repeat-last-n-val">64 tokens</span><span class="note">live</span></div></div>
       </div>
 
       <div class="section-title">Model folders</div>
       <div class="panel">
+        <div class="panel-head"><span class="title">Search folders</span><span id="model-folders-env-badge"></span></div>
         <table><thead><tr><th>Folder</th><th>Models</th><th></th></tr></thead><tbody id="model-folders"></tbody></table>
-        <div style="padding:10px 14px;border-top:1px solid var(--line)"><button class="btn sm" id="model-folder-add">Add a folder</button> <span class="note" style="margin-left:8px">Built-in folders (Janus models, LM Studio, Ollama, etc.) are listed automatically.</span></div>
+        <div style="padding:10px 14px;border-top:1px solid var(--line)"><button type="button" class="btn sm" id="model-folder-add" title="Add an extra folder for Janus to scan for .gguf files">Add a folder</button> <span class="note" style="margin-left:8px">Built-in folders (Janus models, LM Studio, Ollama, etc.) are listed automatically.</span></div>
+        <div class="field" data-setting-key="JANUS_SCAN_USER_PATHS" style="border-top:1px solid var(--line)"><div class="lab">Scan common model folders<div class="help">Also look in Downloads, Ollama, LM Studio, and Hugging Face cache folders</div></div><div class="ctl"><div class="switch on" id="set-scan-user-paths" title="JANUS_SCAN_USER_PATHS: Include common third-party model folders when listing models"></div><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_HF_DOWNLOAD_DIR"><div class="lab">Download folder<div class="help">Where models downloaded from Discover are saved</div></div><div class="ctl"><input class="input" id="set-hf-download-dir" placeholder="Default models folder" style="width:280px" title="JANUS_HF_DOWNLOAD_DIR: Custom folder where Hugging Face downloads are stored"><span class="note">live</span></div></div>
       </div>
 
       <div class="section-title">Other AI services</div>
       <div class="panel">
-        <div class="field"><div class="lab">Ollama</div><div class="ctl"><input class="input" id="set-ollama-url" placeholder="http://127.0.0.1:11434" style="width:280px"><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">OpenRouter key</div><div class="ctl"><input class="input" id="set-openrouter-key" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">OpenAI-compatible server</div><div class="ctl"><input class="input" id="set-openai-base" placeholder="https://…/v1" style="width:280px"><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">Anthropic key</div><div class="ctl"><input class="input" id="set-anthropic-key" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">Gemini key</div><div class="ctl"><input class="input" id="set-gemini-key" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">Hugging Face token<div class="help">Only for gated downloads</div></div><div class="ctl"><input class="input" id="set-hf-token" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">Use only this PC<div class="help">Never send anything to online services</div></div><div class="ctl"><div class="switch" id="set-local-only"></div><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="OLLAMA_BASE_URL"><div class="lab">Ollama</div><div class="ctl"><input class="input" id="set-ollama-url" placeholder="http://127.0.0.1:11434" style="width:280px"><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="OPENROUTER_API_KEY"><div class="lab">OpenRouter key</div><div class="ctl"><input class="input" id="set-openrouter-key" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="OPENAI_BASE_URL"><div class="lab">OpenAI-compatible server</div><div class="ctl"><input class="input" id="set-openai-base" placeholder="https://…/v1" style="width:280px"><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="ANTHROPIC_API_KEY"><div class="lab">Anthropic key</div><div class="ctl"><input class="input" id="set-anthropic-key" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="GEMINI_API_KEY"><div class="lab">Gemini key</div><div class="ctl"><input class="input" id="set-gemini-key" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="HF_TOKEN"><div class="lab">Hugging Face token<div class="help">Only for gated downloads</div></div><div class="ctl"><input class="input" id="set-hf-token" placeholder="not set" style="width:280px"><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_LOCAL_ONLY"><div class="lab">Use only this PC<div class="help">Never send anything to online services</div></div><div class="ctl"><div class="switch" id="set-local-only"></div><span class="note">live</span></div></div>
       </div>
 
       <div class="section-title">Engine and updates</div>
       <div class="panel">
-        <div class="field"><div class="lab">Check for updates<div class="help">Looks once a day on GitHub. Off when Use only this PC is on.</div></div><div class="ctl"><div class="switch on" id="set-check-updates"></div><span class="note">live</span></div></div>
-        <div class="field"><div class="lab">Keep a request log<div class="help">Where each request went — never the words you sent</div></div><div class="ctl"><div class="switch on" id="set-request-log"></div><button class="btn sm ghost" id="set-request-log-clear">Clear log</button></div></div>
-        <div class="field"><div class="lab">Measure speed after loading<div class="help">One short hidden test per model</div></div><div class="ctl"><div class="switch on" id="set-measure-speed"></div><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_CHECK_UPDATES"><div class="lab">Check for updates<div class="help">Looks once a day on GitHub. Off when Use only this PC is on.</div></div><div class="ctl"><div class="switch on" id="set-check-updates"></div><span class="note">live</span></div></div>
+        <div class="field" data-setting-key="JANUS_REQUEST_LOG"><div class="lab">Keep a request log<div class="help">Where each request went — never the words you sent</div></div><div class="ctl"><div class="switch on" id="set-request-log"></div><button class="btn sm ghost" id="set-request-log-clear">Clear log</button></div></div>
+        <div class="field" data-setting-key="JANUS_MEASURE_SPEED"><div class="lab">Measure speed after loading<div class="help">One short hidden test per model</div></div><div class="ctl"><div class="switch on" id="set-measure-speed"></div><span class="note">live</span></div></div>
         <div class="field"><div class="lab">Janus version</div><div class="ctl"><span class="mono" id="settings-version">—</span></div></div>
         <div class="field"><div class="lab">Settings file</div><div class="ctl"><span class="mono" id="settings-path">—</span></div></div>
       </div>
@@ -399,6 +547,14 @@
 
   </main>
 </div>
+<dialog id="stop-janus-dialog" class="janus-dialog" aria-labelledby="stop-janus-title">
+  <h1 id="stop-janus-title">Stop Janus?</h1>
+  <p>This will unload the active model and shut down the Janus server. Connected apps will not be able to reach it until you start Janus again.</p>
+  <form method="dialog" class="dlg-actions">
+    <button type="submit" class="btn" value="cancel" autofocus>Cancel</button>
+    <button type="submit" class="btn danger" value="stop">Stop Janus</button>
+  </form>
+</dialog>
 <script src="/static/lucide.min.js"></script>
 <script src="/console.js"></script>
 <script>

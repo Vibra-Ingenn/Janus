@@ -7,7 +7,7 @@
 ; Produces: installer\JanusSetup-0.1.0.exe
 
 !define APPNAME     "Janus"
-!define APPVERSION  "0.1.0"
+!define APPVERSION  "0.4.0"
 !define PUBLISHER   "Janus AI, LLC"
 !define APPURL      "https://janus-ai.com"
 !define INSTALLDIR  "$PROGRAMFILES64\Janus"

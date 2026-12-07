@@ -19,21 +19,26 @@ func (r *router) handle_models_list(w http.ResponseWriter, req *http.Request) {
 	}
 
 	type modelEntry struct {
-		Name      string   `json:"name"`
-		Path      string   `json:"path"`
-		Size      int64    `json:"size_bytes"`
-		Backend   string   `json:"backend,omitempty"`
-		Label     string   `json:"label,omitempty"`
-		UseCase   string   `json:"use_case,omitempty"`
-		HotSwap   bool     `json:"hot_swap"`
-		LocalFile bool     `json:"local_file"`
-		Source    string   `json:"source,omitempty"`
-		Kind      string   `json:"kind,omitempty"`
-		Aliases   []string `json:"aliases,omitempty"`
-		GpuParts  string   `json:"gpu_layer_parts,omitempty"`
-		SpeedTPS  float64  `json:"speed_tps,omitempty"`
-		SpeedNote string   `json:"speed_note,omitempty"`
-		Loaded    bool     `json:"loaded,omitempty"`
+		Name           string   `json:"name"`
+		Path           string   `json:"path"`
+		Size           int64    `json:"size_bytes"`
+		Backend        string   `json:"backend,omitempty"`
+		Label          string   `json:"label,omitempty"`
+		UseCase        string   `json:"use_case,omitempty"`
+		HotSwap        bool     `json:"hot_swap"`
+		LocalFile      bool     `json:"local_file"`
+		Source         string   `json:"source,omitempty"`
+		Kind           string   `json:"kind,omitempty"`
+		Aliases        []string `json:"aliases,omitempty"`
+		GpuParts       string   `json:"gpu_layer_parts,omitempty"`
+		SpeedTPS       float64  `json:"speed_tps,omitempty"`
+		SpeedNote      string   `json:"speed_note,omitempty"`
+		CtxSize        uint32   `json:"ctx_size,omitempty"`
+		Loaded         bool     `json:"loaded,omitempty"`
+		SafetyStatus   string   `json:"safety_status,omitempty"`
+		SafetyNote     string   `json:"safety_note,omitempty"`
+		TemplateStatus string   `json:"template_status,omitempty"`
+		TemplateNote   string   `json:"template_note,omitempty"`
 	}
 	var models []modelEntry
 
@@ -41,6 +46,23 @@ func (r *router) handle_models_list(w http.ResponseWriter, req *http.Request) {
 
 	profiles := config.ListProfiles()
 
+	var activeCtx uint32
+	if r.provider != nil {
+		if amp, ok := r.provider.(interface{ ActiveCtxSize() uint32 }); ok {
+			activeCtx = amp.ActiveCtxSize()
+		}
+	}
+	loadedResolved := ""
+	if r.provider != nil {
+		if amp, ok := r.provider.(interface {
+			ActiveModelLoaded() bool
+			ActiveModelPath() string
+		}); ok && amp.ActiveModelLoaded() {
+			if resolved, err := engine.ResolveModelPath(amp.ActiveModelPath()); err == nil {
+				loadedResolved = resolved
+			}
+		}
+	}
 	activePath := ""
 	if r.provider != nil {
 		if amp, ok := r.provider.(interface{ ActiveModelPath() string }); ok {
@@ -77,6 +99,15 @@ func (r *router) handle_models_list(w http.ResponseWriter, req *http.Request) {
 				}
 			}
 		}
+		st, note := safetyForPath(m.Path)
+		ent.SafetyStatus = st
+		ent.SafetyNote = note
+		tst, tnote := templateFieldsForListWithSafety(m.Path, st)
+		if lst, lnote := activeTemplateLabel(r.provider, m.Path); lst != "" {
+			tst, tnote = lst, lnote
+		}
+		ent.TemplateStatus = tst
+		ent.TemplateNote = tnote
 		if p, ok := profiles[m.Path]; ok {
 			if p.BlockCount > 0 && p.GpuLayers > 0 && p.GpuLayers < p.BlockCount {
 				ent.GpuParts = fmt.Sprintf("Runs partly on your graphics card (%d of %d parts)", p.GpuLayers, p.BlockCount)
@@ -87,6 +118,12 @@ func (r *router) handle_models_list(w http.ResponseWriter, req *http.Request) {
 				ent.SpeedTPS = p.SpeedTPS
 				ent.SpeedNote = fmt.Sprintf("About %.0f words a second on this PC", p.SpeedTPS)
 			}
+			if p.CtxSize > 0 {
+				ent.CtxSize = p.CtxSize
+			}
+		}
+		if loadedResolved != "" && m.Path == loadedResolved && activeCtx > 0 {
+			ent.CtxSize = activeCtx
 		}
 		models = append(models, ent)
 	}

@@ -19,7 +19,18 @@ Free and open source (MIT).
 
 ---
 
-## What's new in 0.3.0
+## What's new in 0.4.0
+
+- **Settings on screen.** GPU layers, context, speculative decoding, draft model, KV types, Hugging Face token, and the rest —
+  all from **Settings**, with badges when an environment variable overrides the page.
+- **Faster model list.** Metadata is cached; **My Models** refreshes without re-reading every GGUF file each time.
+- **Speculative decoding** (optional draft model) with an honest before/after speed measurement on the loaded model.
+- **Clean stop.** **Stop Janus** unloads models and drains in-flight work; `POST /instance/quit` for scripted shutdown.
+- **Hot-swap by model name.** Apps can name a local GGUF in chat (`model` in `/v1/chat/completions`); Janus loads it without a restart when that file is already on your PC.
+- **llama.cpp b13024** (pinned in `build.sh` / `build.ps1`) with corrected Linux context ABI, progress callbacks, and flash-attention enum mapping.
+- **Trusted chat templates** stay applied across unload/reload; template status is visible on **My Models**.
+
+## What was new in 0.3.0
 
 - **Graphics memory shown per card.** With two or more graphics cards, the top bar shows "2 GPUs · used / total", and **My Models**
   shows each card's own use (hover for the full names). Both cards are counted when Janus checks what fits.
@@ -31,16 +42,16 @@ Free and open source (MIT).
 ## What Janus does
 
 - **The console.** A control panel, not a chatbot. Five screens:
-  - **My Models:** every model file on your PC, its size, and whether it fits your graphics card. Load and unload with one click.
+  - **My Models:** every model file on your PC (cached for fast reloads), its size, and whether it fits your graphics card. Load and unload with one click.
   - **Discover:** search Hugging Face, see which file fits your PC, download it with a progress bar.
   - **Server:** the address to copy, ready-made examples for your apps, and a live log of every request.
   - **Test:** send one prompt and see the reply, the speed and the memory used.
-  - **Settings:** every setting Janus has, saved from the page. No `.env` editing.
+  - **Settings:** every setting Janus has, saved from the page, with environment-override badges and a speculative decoding benchmark. No `.env` editing.
 - **Finds the models you already have:** Janus's own `models\` folder, LM Studio, Ollama, the Hugging Face cache, and the rest of your drives (it scans once on first start). Add any other folder from the page.
 - **Picks for you.** On first start it loads the biggest model that fits your graphics card (or your RAM, without one).
 - **Fits big models on your card (split GPU + CPU).** If a model and its working memory don't fit wholly on your graphics card, Janus splits layers between your GPU and system RAM/CPU instead of falling back to CPU-only, steps down working memory cleanly, and remembers your per-model profile.
 - **Multi-GPU VRAM detection.** Sums available memory across multiple graphics cards when checking what fits.
-- **Real measured speed.** Measures each model's real tokens/sec on load and displays it on **My Models** — matching `llama.cpp` `b12098` (62.16 tok/s vs 59.68 ± 3.15 tok/s on `llama-bench`; see [`docs/SPEED.md`](docs/SPEED.md)).
+- **Real measured speed.** Measures each model's real tokens/sec on load and displays it on **My Models** — matching `llama.cpp` `b12098` in our baseline benchmark (62.16 tok/s vs 59.68 ± 3.15 tok/s on `llama-bench`; see [`docs/SPEED.md`](docs/SPEED.md)).
 - **"What do you want to do?" task picker in Discover.** Pick a job (chat, coding, reasoning, and more) to see recommended models checked live against your hardware.
 - **One-click error fixes.** Common startup and loading errors include a direct fix action in the console.
 - **Thinking models just work.** The thinking of Qwen 3.x, DeepSeek-R1, Gemma 4 and gpt-oss goes in a separate `reasoning_content` field, so your app gets a clean answer.
@@ -115,6 +126,7 @@ Streaming works too: add `"stream": true` (or `stream=True` in Python).
 | GET | `/health` | `{ok, id, version}` |
 | GET | `/version` | Version, build time and commit |
 | GET | `/tool.json` | Janus's tool card |
+| POST | `/instance/quit` | Unload model and stop Janus cleanly |
 
 ---
 
@@ -159,8 +171,8 @@ cd Janus
 ./build.sh
 ./dist/janus
 ```
-- `build.sh` downloads the newest llama.cpp release by default; `./build.sh --version bNNNN` pins a specific one, `--skip-download` reuses `lib/linux/`.
-  The Windows build (`build.ps1`) pins **b12098**, the version Janus is tested and measured with.
+- `build.sh` pins **b13024** by default (`./build.sh --latest` fetches the newest llama.cpp release, `./build.sh --version bNNNN` pins another, `--skip-download` reuses `lib/linux/`).
+  The Windows build (`build.ps1`) also pins **b13024** (the [`docs/SPEED.md`](docs/SPEED.md) baseline benchmark was measured on `b12098`).
 - The `.so` files sit next to the binary and find each other through `RUNPATH=$ORIGIN`; no `LD_LIBRARY_PATH` needed.
 - Supported: linux/amd64. macOS and arm64 are untested.
 
@@ -184,7 +196,7 @@ Janus runs fine on its own. It's also one of a set of free tools that find each 
 
 - **[Terminus](https://github.com/Vibra-Ingenn/Terminus):** turns messy PDFs and receipts into clean data.
 - **[Vox Vena](https://github.com/Vibra-Ingenn/VoxVena):** rewrites AI-sounding text so it reads like a person wrote it.
-- **[VoxStilus](https://github.com/Vibra-Ingenn/VoxStilus):** local hold-to-talk voice keyboard for Windows and Linux.
+- **[VoxStilus](https://github.com/Vibra-Ingenn/VoxStilus):** local hold-to-talk voice keyboard for Windows and Linux (Wayland on Linux).
 - **[Vibe Engine](https://adeptuscamini.com):** the paid tool that runs them all: an AI writes a job down once, and it runs the same way every time on your PC.
 
 ---

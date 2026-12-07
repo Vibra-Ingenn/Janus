@@ -84,7 +84,9 @@ func scanRoots(roots, known []string) []string {
 			}
 			if d.IsDir() {
 				name := strings.ToLower(d.Name())
-				if path != root && (skipDirNames[name] || (runtime.GOOS != "windows" && skipTopNames[name] && filepath.Dir(path) == filepath.Clean(root))) {
+				// skipTopNames (dev, proc, …) apply only at the filesystem root (/dev), never inside a user folder such as Dev/op.
+				atFSTop := filepath.Dir(path) == string(filepath.Separator)
+				if path != root && (skipDirNames[name] || (runtime.GOOS != "windows" && skipTopNames[name] && atFSTop)) {
 					return filepath.SkipDir
 				}
 				pcScan.mu.Lock()

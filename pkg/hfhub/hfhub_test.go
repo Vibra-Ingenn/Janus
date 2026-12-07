@@ -115,7 +115,12 @@ func TestDownloadAndResume(t *testing.T) {
 	fakeHub(t, content)
 	dir := t.TempDir()
 	m := NewManager()
-	f := File{Name: "Tiny-Q4_K_M.gguf", Size: int64(len(content)), Parts: []string{"Tiny-Q4_K_M.gguf"}}
+	f := File{
+		Name:      "Tiny-Q4_K_M.gguf",
+		Size:      int64(len(content)),
+		Parts:     []string{"Tiny-Q4_K_M.gguf"},
+		partSizes: map[string]int64{"Tiny-Q4_K_M.gguf": int64(len(content))},
+	}
 
 	// A partial file from an earlier, paused download is resumed, not restarted.
 	dest := filepath.Join(dir, "Tiny-Q4_K_M.gguf")

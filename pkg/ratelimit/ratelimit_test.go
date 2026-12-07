@@ -51,3 +51,25 @@ func TestMiddleware429(t *testing.T) {
 		t.Errorf("second request: status = %d, want 429", w2.Code)
 	}
 }
+
+func TestClientIPIgnoresSpoofedHeaderFromRemotePeer(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "203.0.113.9:5555"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4")
+	if got := clientIP(r); got != "203.0.113.9" {
+		t.Errorf("got %q, want the real peer 203.0.113.9", got)
+	}
+}
+
+func TestClientIPTrustsHeaderFromLoopback(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "127.0.0.1:5555"
+	r.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.1")
+	if got := clientIP(r); got != "198.51.100.7" {
+		t.Errorf("got %q, want 198.51.100.7", got)
+	}
+	r.Header.Del("X-Forwarded-For")
+	if got := clientIP(r); got != "127.0.0.1" {
+		t.Errorf("got %q, want 127.0.0.1", got)
+	}
+}

@@ -15,6 +15,18 @@ func isJunkModelName(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), "ggml-vocab")
 }
 
+// isRecycleOrTrashPath is true for Linux Trash and Windows Recycle.Bin paths.
+func isRecycleOrTrashPath(path string) bool {
+	p := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
+	if strings.Contains(p, "/.local/share/trash/") {
+		return true
+	}
+	if strings.Contains(p, "/$recycle.bin/") {
+		return true
+	}
+	return false
+}
+
 // isEmbeddingName spots models that turn text into numbers for search; they can't chat.
 func isEmbeddingName(name string) bool {
 	n := strings.ToLower(name)

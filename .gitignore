@@ -103,6 +103,7 @@ docs/pdf_data_to_test_Janus/*
 .codeiumignore.txt
 models/*
 !models/.gitkeep
+!models/README.md
 
 # Runtime state written by Janus (last model loaded)
 data/model-settings.json

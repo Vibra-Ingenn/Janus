@@ -1,0 +1,17 @@
+{
+  "active": {
+    "model_path": "./models/custom/Vibra-Llama-3B-Instruct-V3-Q4_K_M.gguf",
+    "gpu_layers": -1,
+    "updated_at": "2026-12-04T00:00:00Z"
+  },
+  "profiles": [
+    {
+      "model_path": "./models/custom/Vibra-Llama-PRO-8B-Q8_0.gguf",
+      "gpu_layers": -1
+    },
+    {
+      "model_path": "./models/custom/Lexi-8B-Recipe-v7-Q8_0.gguf",
+      "gpu_layers": -1
+    }
+  ]
+}

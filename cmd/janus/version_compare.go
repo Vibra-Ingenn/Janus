@@ -5,6 +5,7 @@ import (
 	"strings"
 )
 
+// versionOlder reports whether cur is strictly older than lat (simple numeric semver).
 func versionOlder(cur, lat string) bool {
 	cur = strings.TrimSpace(strings.TrimPrefix(cur, "v"))
 	lat = strings.TrimSpace(strings.TrimPrefix(lat, "v"))

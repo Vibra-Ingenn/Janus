@@ -100,7 +100,10 @@ func defaultUserModelSearchDirs() []string {
 	candidates := []string{
 		filepath.Join(home, "Downloads"),
 		filepath.Join(home, ".ollama", "models"),
-		filepath.Join(home, ".cache"), // Hugging Face hub and other apps' model caches
+		filepath.Join(home, ".cache", "huggingface"),
+		filepath.Join(home, ".cache", "lm-studio"),
+		filepath.Join(home, ".cache", "llama.cpp"),
+		filepath.Join(home, ".cache", "gpt4all"),
 		filepath.Join(home, ".lmstudio", "models"),
 		filepath.Join(home, "AppData", "Local", "lm-studio", "models"),
 		filepath.Join(home, ".unsloth", "studio", "exports"),
@@ -129,7 +132,16 @@ func scanDirForGGUF(dir string, byPath map[string]LocalModel) {
 		if err != nil {
 			return nil
 		}
+		if isRecycleOrTrashPath(path) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
+			if strings.EqualFold(d.Name(), "_quarantine") {
+				return filepath.SkipDir
+			}
 			rel, _ := filepath.Rel(dir, path)
 			if rel != "." && strings.Count(rel, string(os.PathSeparator)) > ggufWalkMaxDepth {
 				return filepath.SkipDir

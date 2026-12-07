@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -22,17 +23,26 @@ func writeAPIError(w http.ResponseWriter, status int, message string, fix *janus
 	write_json(w, status, body)
 }
 
-func writeLocalModelLoadError(w http.ResponseWriter, err error) {
-	msg := err.Error()
-	fix := (*janusFix)(nil)
-	lower := strings.ToLower(msg)
+func janusFixForLocalLoad(err error) *janusFix {
+	if err == nil {
+		return nil
+	}
+	lower := strings.ToLower(err.Error())
 	if strings.Contains(lower, "start-up check") ||
 		strings.Contains(lower, "corrupt") || strings.Contains(lower, "wrong format") {
-		fix = &janusFix{Label: "Pick another model", Action: "scan_models", Detail: msg}
-	} else if strings.Contains(lower, "out of memory") || strings.Contains(lower, "graphics memory ran out") {
-		fix = &janusFix{Label: "Show smaller versions", Action: "discover_smaller", Detail: msg}
+		return &janusFix{Label: "Pick another model", Action: "scan_models", Detail: err.Error()}
 	}
-	writeAPIError(w, http.StatusInternalServerError, msg, fix)
+	if strings.Contains(lower, "null") || strings.Contains(lower, "vram") ||
+		strings.Contains(lower, "out of memory") || strings.Contains(lower, "too big") ||
+		strings.Contains(lower, "graphics memory ran out") {
+		return &janusFix{Label: "Show smaller versions", Action: "discover_smaller", Detail: err.Error()}
+	}
+	return nil
+}
+
+func writeLocalModelLoadError(w http.ResponseWriter, err error) {
+	msg := err.Error()
+	writeAPIError(w, http.StatusInternalServerError, msg, janusFixForLocalLoad(err))
 }
 
 func writeNoModelLoaded(w http.ResponseWriter) {
@@ -78,5 +88,19 @@ func writeCloudKeyRejected(w http.ResponseWriter, service string) {
 	writeAPIError(w, http.StatusBadGateway, service+" said the key is wrong.", &janusFix{
 		Label:  "Check key in Settings",
 		Action: "open_settings_keys",
+	})
+}
+
+func writeDownloadStopped(w http.ResponseWriter, pct int) {
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	msg := fmt.Sprintf("The download stopped at %d%%.", pct)
+	writeAPIError(w, http.StatusBadGateway, msg, &janusFix{
+		Label:  "Resume",
+		Action: "resume_download",
 	})
 }

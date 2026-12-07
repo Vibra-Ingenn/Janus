@@ -3,6 +3,12 @@
   "tasks": {
     "chat": [
       {
+        "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+        "file": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        "size_gb": 0.8,
+        "why": "Tiny and quick for everyday chat on almost any PC."
+      },
+      {
         "repo": "bartowski/Llama-3.1-8B-Lexi-Uncensored-V2-GGUF",
         "file": "Llama-3.1-8B-Lexi-Uncensored_V2_Q8.gguf",
         "size_gb": 8.5,

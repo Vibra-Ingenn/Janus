@@ -2,8 +2,12 @@ package engine
 
 import (
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 
+	"janus/pkg/gpumem"
 	"janus/pkg/vramfit"
 )
 
@@ -29,6 +33,15 @@ type VRAMBudget struct {
 
 // NewVRAMBudget creates a tracker with the given ceiling in bytes.
 // Pass 0 to use DefaultVRAMCeiling (11.8 GiB).
+// SetCeiling updates the budget cap (e.g. after probing multiple GPUs).
+func (v *VRAMBudget) SetCeiling(ceilingBytes int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if ceilingBytes > 0 {
+		v.ceiling = ceilingBytes
+	}
+}
+
 func NewVRAMBudget(ceilingBytes int64) *VRAMBudget {
 	if ceilingBytes <= 0 {
 		ceilingBytes = DefaultVRAMCeiling
@@ -39,19 +52,24 @@ func NewVRAMBudget(ceilingBytes int64) *VRAMBudget {
 	}
 }
 
-// VRAMCeilingBytesFromEnv returns the configured VRAM budget in bytes (all GPUs when probed).
+// VRAMCeilingBytesFromEnv returns the configured VRAM budget in bytes.
+// A positive JANUS_VRAM_CEILING_MB wins. Otherwise every detected card is counted
+// (Linux nvidia-smi sum minus a per-card margin). When that scan finds nothing,
+// the Windows per-card probe (vramfit) is used.
 func VRAMCeilingBytesFromEnv() int64 {
 	vramfit.Warm()
-	return vramfit.BudgetBytes()
-}
-
-// SetCeiling replaces the VRAM tracker ceiling after GPU probing.
-func (v *VRAMBudget) SetCeiling(ceilingBytes int64) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if ceilingBytes > 0 {
-		v.ceiling = ceilingBytes
+	if raw := strings.TrimSpace(os.Getenv(VRAMCeilingEnvVar)); raw != "" {
+		if mb, err := strconv.ParseInt(raw, 10, 64); err == nil && mb > 0 {
+			return mb * 1024 * 1024
+		}
 	}
+	if len(gpumem.ScanGPUs()) > 0 {
+		return gpumem.SplitVRAMBudgetBytes()
+	}
+	if n := vramfit.BudgetBytes(); n > 0 {
+		return n
+	}
+	return gpumem.SplitVRAMBudgetBytes()
 }
 
 // Claim reserves estimatedBytes for agentID.
@@ -138,4 +156,3 @@ func fmtVRAM(b int64) string {
 		return fmt.Sprintf("%d B", b)
 	}
 }
-

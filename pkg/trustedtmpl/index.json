@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "family": "qwen35",
+      "file": "qwen35.jinja",
+      "source_url": "https://huggingface.co/Qwen/Qwen3.6-27B/raw/main/chat_template.jinja",
+      "sha256": "1b8361565cc35d47551d342214cff341c0f1a9685ce529c7ce31de0ed3616248"
+    },
+    {
+      "family": "inkling2_loop",
+      "file": "inkling2_loop.jinja",
+      "source_url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini/raw/main/chat_template.jinja",
+      "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
+    },
+    {
+      "family": "gemma4_12b",
+      "file": "gemma4_12b.jinja",
+      "source_url": "https://huggingface.co/google/gemma-4-12B-it/raw/main/chat_template.jinja",
+      "sha256": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
+      "filename_contains": "12b"
+    },
+    {
+      "family": "gemma4_26b",
+      "file": "gemma4_26b.jinja",
+      "source_url": "https://huggingface.co/google/gemma-4-26B-A4B-it/raw/main/chat_template.jinja",
+      "sha256": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
+      "filename_contains": "26b"
+    }
+  ]
+}
