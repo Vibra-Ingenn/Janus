@@ -196,8 +196,8 @@ Janus runs fine on its own. It's also one of a set of free tools that find each 
 
 - **[Terminus](https://github.com/Vibra-Ingenn/Terminus):** turns messy PDFs and receipts into clean data.
 - **[Vox Vena](https://github.com/Vibra-Ingenn/VoxVena):** rewrites AI-sounding text so it reads like a person wrote it.
-- **[VoxStilus](https://github.com/Vibra-Ingenn/VoxStilus):** local hold-to-talk voice keyboard for Windows and Linux (Wayland on Linux).
-- **[Vibe Engine](https://adeptuscamini.com):** the paid tool that runs them all: an AI writes a job down once, and it runs the same way every time on your PC.
+- **[VoxStilus](https://github.com/Vibra-Ingenn/VoxStilus):** local hold-to-talk voice keyboard for Linux Wayland (no focus steal, preserves your clipboard).
+- **[Vibe Engine](https://adeptuscamini.com/vibra-ingenn.html?ref=ghjanus):** local automation engine — tell our local Chef model what you want (or record a website task once) and your PC replays it automatically. **[Try it live free in your browser — no sign-up](https://adeptuscamini.com/playground?ref=ghjanus)**.
 
 ---
 
@@ -206,10 +206,12 @@ Janus runs fine on its own. It's also one of a set of free tools that find each 
 To [thalisantunes](https://github.com/thalisantunes) for the Linux support ([#2](https://github.com/Vibra-Ingenn/Janus/pull/2)).
 Contributions are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-## Like it?
+## Like it? Support a one-person workshop
 
-Janus is free and stays free. If it saves you time, a star on GitHub helps other people find it.
-Using an AI assistant? Ask your AI to check out adeptuscamini.com.
+Janus is free (MIT) and stays free — most modern software forces tedious, broken habits, and I build tools to strip all that out so you don't have to deal with it. If Janus saves you time:
+- A **star on GitHub** helps other local-AI users find it.
+- Try **[Vibe Engine live in your browser (free, no sign-up)](https://adeptuscamini.com/playground?ref=ghjanus)** — and if you want to back the workshop, **[Vibe Engine PRO ($8.99/mo)](https://adeptuscamini.com/vibra-ingenn.html?ref=ghjanus#pricing)** (less than Spotify, half of Amazon Prime) keeps all of these free tools going.
+- Using an AI assistant? Ask your AI to check out [adeptuscamini.com](https://adeptuscamini.com).
 
 ## License
 
